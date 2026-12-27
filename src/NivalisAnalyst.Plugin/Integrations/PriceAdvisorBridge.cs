@@ -24,6 +24,9 @@ public sealed class PriceAdvisorBridge
     private bool _failureLogged;
 
     private FieldInfo? _targetSatField;
+    private MethodInfo? _forgetMethod;
+    private MethodInfo? _planMethod;
+    private FieldInfo? _planPricesField;
     private MethodInfo? _computeMethod;
     private MethodInfo? _computeNewMethod;
     private FieldInfo? _sugPriceField;
@@ -79,6 +82,23 @@ public sealed class PriceAdvisorBridge
             }
 
             _targetSatField = pluginType.GetField("TargetSatisfaction", BindingFlags.Public | BindingFlags.Static);
+            _forgetMethod = advisorType.GetMethod("Forget", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+
+            _planMethod = advisorType.GetMethod(
+                "Plan",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                null,
+                new[]
+                {
+                    typeof(Venue),
+                    typeof(IList<MealMenuItem>),
+                    typeof(IDictionary<IntPtr, (int, int)>),
+                    typeof(float)
+                },
+                null);
+
+            var planType = paAsm.GetType("NivalisPriceAdvisor.MenuPlan") ?? paAsm.GetType("MenuPlan");
+            _planPricesField = planType?.GetField("Prices", BindingFlags.Public | BindingFlags.Instance);
 
             _computeMethod = advisorType.GetMethod(
                 "Compute",
@@ -157,17 +177,54 @@ public sealed class PriceAdvisorBridge
         return fallback;
     }
 
+    public void InvalidateCache()
+    {
+        if (!_available || _forgetMethod == null) return;
+        try
+        {
+            _forgetMethod.Invoke(null, null);
+        }
+        catch (Exception ex)
+        {
+            LogOnce($"PriceAdvisor Forget failed: {ex.Message}");
+        }
+    }
+
+    public Dictionary<IntPtr, int>? TryComputeMenuPlan(
+        Venue venue,
+        IList<MealMenuItem> menu,
+        IDictionary<IntPtr, (int MinCents, int MaxCents)> ranges,
+        float targetSatisfaction)
+    {
+        if (!_available || _planMethod == null || _planPricesField == null || menu.Count == 0)
+            return null;
+
+        try
+        {
+            object? plan = _planMethod.Invoke(null, new object[] { venue, menu, ranges, targetSatisfaction });
+            if (plan == null) return null;
+
+            return _planPricesField.GetValue(plan) as Dictionary<IntPtr, int>;
+        }
+        catch (Exception ex)
+        {
+            LogOnce($"PriceAdvisor Plan failed: {ex.Message}");
+            return null;
+        }
+    }
+
     public MenuItemSnapshot? TryEvaluateMenuItem(
         Venue venue,
         MealMenuItem item,
         IList<MealMenuItem> menu,
         int minPrice,
         int maxPrice,
-        int currentPrice,
+        int currentPriceCents,
         string name,
         bool isDrink,
         int ordersCount,
-        string supplyState)
+        string supplyState,
+        int forcedSuggestedCents = -1)
     {
         if (!_available || _computeMethod == null)
             return null;
@@ -182,10 +239,10 @@ public sealed class PriceAdvisorBridge
                     prices[mi.Pointer] = mi.Price;
             }
 
-            object? suggestion = _computeMethod.Invoke(null, new object[] { venue, item, minPrice, maxPrice, menu, prices, -1 });
+            object? suggestion = _computeMethod.Invoke(null, new object[] { venue, item, minPrice, maxPrice, menu, prices, forcedSuggestedCents });
             if (suggestion == null) return null;
 
-            return MapSuggestionToMenuItem(suggestion, name, isDrink, currentPrice, ordersCount, supplyState);
+            return MapSuggestionToMenuItem(suggestion, name, isDrink, currentPriceCents, ordersCount, supplyState);
         }
         catch (Exception ex)
         {
@@ -212,8 +269,8 @@ public sealed class PriceAdvisorBridge
             object? suggestion = _computeNewMethod.Invoke(null, new object[] { venue, recipe, name, minPrice, maxPrice, menu });
             if (suggestion == null) return null;
 
-            int sugPrice = ReadInt(_sugPriceField, suggestion, 0);
-            double earn = ReadDouble(_sugEarnField, suggestion, 0);
+            int sugPrice = ToCoins(ReadInt(_sugPriceField, suggestion, 0));
+            double earn = ToCoinsDouble(ReadDouble(_sugEarnField, suggestion, 0));
             var groups = ReadGroups(suggestion);
 
             float weightedSat = ComputeWeightedSat(groups, useSuggested: true);
@@ -274,8 +331,8 @@ public sealed class PriceAdvisorBridge
         int ordersCount,
         string supplyState)
     {
-        int suggestedPrice = ReadInt(_sugPriceField, suggestion, currentPrice);
-        double earn = ReadDouble(_sugEarnField, suggestion, 0);
+        int suggestedPrice = ToCoins(ReadInt(_sugPriceField, suggestion, currentPrice));
+        double earn = ToCoinsDouble(ReadDouble(_sugEarnField, suggestion, 0));
         var groups = ReadGroups(suggestion);
 
         float satNow = ComputeWeightedSat(groups, useSuggested: false);
@@ -285,7 +342,7 @@ public sealed class PriceAdvisorBridge
         {
             Name = name,
             IsDrink = isDrink,
-            CurrentPrice = currentPrice,
+            CurrentPrice = ToCoins(currentPrice),
             SuggestedPrice = suggestedPrice,
             PriceSource = "PriceAdvisor",
             CurrentSatisfaction = satNow,
@@ -296,6 +353,12 @@ public sealed class PriceAdvisorBridge
             GroupScores = groups
         };
     }
+
+    public static int ToCoins(int rawCentsOrCoins)
+        => rawCentsOrCoins >= 100 ? (int)Math.Round(rawCentsOrCoins / 100.0) : rawCentsOrCoins;
+
+    public static double ToCoinsDouble(double rawCentsOrCoins)
+        => Math.Abs(rawCentsOrCoins) >= 100.0 ? rawCentsOrCoins / 100.0 : rawCentsOrCoins;
 
     private List<MenuGroupScoreSnapshot> ReadGroups(object suggestion)
     {

@@ -20,6 +20,8 @@ public static class VenueWindowPatch
     private static AnalystConfig? _config;
     private static Venue? _lastVenue;
 
+    public static Venue? LastSelectedVenue => _lastVenue;
+
     public static void Initialize(ManualLogSource log, AnalystConfig config)
     {
         _log = log;
@@ -39,6 +41,14 @@ public static class VenueWindowPatch
     {
         _lastVenue = venue;
         TryInjectButton(__instance);
+    }
+
+    [HarmonyPatch(nameof(VenueWindow.OnSelectedVenueChanged))]
+    [HarmonyPostfix]
+    public static void SelectedVenueChangedPostfix(Venue newVenue)
+    {
+        if (newVenue != null)
+            _lastVenue = newVenue;
     }
 
     private static void TryInjectButton(VenueWindow? window)

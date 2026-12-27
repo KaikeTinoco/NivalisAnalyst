@@ -33,6 +33,9 @@ public sealed class AnalystPanelWidgets
 
     public TextMeshProUGUI OverviewText { get; init; } = null!;
     public TextMeshProUGUI ReviewsText { get; init; } = null!;
+    public RectTransform OverviewContent { get; init; } = null!;
+    public RectTransform ReviewsContent { get; init; } = null!;
+    public RectTransform AiContent { get; init; } = null!;
 
     public TextMeshProUGUI AiProviderInfoText { get; init; } = null!;
     public TextMeshProUGUI AiCacheStatusText { get; init; } = null!;
@@ -159,11 +162,11 @@ public static class AnalystPanelBuilder
         Stretch(bodyRt, 18f, 18f, 128f, 18f);
 
         // Overview tab
-        var (overviewView, overviewText) = CreateScrollTextView("OverviewView", bodyGo.transform, font, 16f);
+        var (overviewView, overviewText, overviewContent) = CreateScrollTextView("OverviewView", bodyGo.transform, font, 16f);
         Stretch(overviewView.GetComponent<RectTransform>(), 0f, 0f, 0f, 0f);
 
         // Reviews tab
-        var (reviewsView, reviewsText) = CreateScrollTextView("ReviewsView", bodyGo.transform, font, 15f);
+        var (reviewsView, reviewsText, reviewsContent) = CreateScrollTextView("ReviewsView", bodyGo.transform, font, 15f);
         Stretch(reviewsView.GetComponent<RectTransform>(), 0f, 0f, 0f, 0f);
         reviewsView.SetActive(false);
 
@@ -188,7 +191,7 @@ public static class AnalystPanelBuilder
         var (analyzeBtn, analyzeLabel) = CreateButton("AnalyzeAi", aiToolbar.transform, "Analyze with AI", 166f, 38f, BgAccent, font, 15f);
         Place(analyzeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(166f, 38f));
 
-        var (aiScrollGo, aiOutputText) = CreateScrollTextView("AiOutputScroll", aiView.transform, font, 16f);
+        var (aiScrollGo, aiOutputText, aiContent) = CreateScrollTextView("AiOutputScroll", aiView.transform, font, 16f);
         Stretch(aiScrollGo.GetComponent<RectTransform>(), 0f, 0f, 74f, 0f);
 
         canvasGo.SetActive(false);
@@ -216,6 +219,9 @@ public static class AnalystPanelBuilder
             AiView = aiView,
             OverviewText = overviewText,
             ReviewsText = reviewsText,
+            OverviewContent = overviewContent,
+            ReviewsContent = reviewsContent,
+            AiContent = aiContent,
             AiProviderInfoText = aiInfoText,
             AiCacheStatusText = aiCacheText,
             AiCycleProviderButton = cycleBtn,
@@ -225,7 +231,7 @@ public static class AnalystPanelBuilder
         };
     }
 
-    private static (GameObject ScrollRoot, TextMeshProUGUI ContentText) CreateScrollTextView(
+    private static (GameObject ScrollRoot, TextMeshProUGUI ContentText, RectTransform ContentRt) CreateScrollTextView(
         string name,
         Transform parent,
         TMP_FontAsset? font,
@@ -275,7 +281,7 @@ public static class AnalystPanelBuilder
         scrollRect.viewport = viewportRt;
         scrollRect.content = contentRt;
 
-        return (scrollGo, text);
+        return (scrollGo, text, contentRt);
     }
 
     private static GameObject CreatePanel(string name, Transform parent, Color color)

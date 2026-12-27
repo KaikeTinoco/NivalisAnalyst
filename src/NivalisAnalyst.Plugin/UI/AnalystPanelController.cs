@@ -8,8 +8,10 @@ using NivalisAnalyst.Core.Cache;
 using NivalisAnalyst.Core.Models;
 using NivalisAnalyst.Plugin.Collectors;
 using NivalisAnalyst.Plugin.Config;
+using NivalisAnalyst.Plugin.Patches;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 namespace NivalisAnalyst.Plugin.UI;
 
@@ -39,6 +41,9 @@ public sealed class AnalystPanelController : IDisposable
     private bool _aiBusy;
     private bool _disposed;
     private bool _inputErrorLogged;
+    private float _nextAutoRefreshTime;
+    private string _lastUpdatedStamp = "";
+    private const float AutoRefreshIntervalSeconds = 2.5f;
 
     public AnalystPanelController(ManualLogSource log, AnalystConfig config, GameDataCollector collector, Transform uiRoot)
     {
@@ -66,7 +71,7 @@ public sealed class AnalystPanelController : IDisposable
         _widgets = AnalystPanelBuilder.Build(_uiRoot);
         AnalystPanelBuilder.BindClick(_widgets.PrevVenueButton, () => SwitchVenue(-1));
         AnalystPanelBuilder.BindClick(_widgets.NextVenueButton, () => SwitchVenue(1));
-        AnalystPanelBuilder.BindClick(_widgets.RefreshButton, RefreshCurrentVenue);
+        AnalystPanelBuilder.BindClick(_widgets.RefreshButton, () => RefreshCurrentVenue(manual: true));
         AnalystPanelBuilder.BindClick(_widgets.CloseButton, Close);
         AnalystPanelBuilder.BindClick(_widgets.TabOverviewButton, () => SelectTab(0));
         AnalystPanelBuilder.BindClick(_widgets.TabReviewsButton, () => SelectTab(1));
@@ -82,13 +87,39 @@ public sealed class AnalystPanelController : IDisposable
         // Drain results posted from async AI worker tasks.
         while (_mainThreadQueue.TryDequeue(out var action))
         {
-            try
+            if (_isOpen)
+        {
+            // Keep cursor usable while modal panel is open in case game controllers re-lock it.
+            if (!Cursor.visible) Cursor.visible = true;
+            if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
+
+            if (Time.unscaledTime >= _nextAutoRefreshTime)
+            {
+                _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
+                RefreshCurrentVenue(manual: false);
+            }
+        }
+
+        try
             {
                 action();
             }
             catch (Exception ex)
             {
                 _log.LogError($"Main-thread UI callback failed: {ex.Message}");
+            }
+        }
+
+        if (_isOpen)
+        {
+            // Keep cursor usable while modal panel is open in case game controllers re-lock it.
+            if (!Cursor.visible) Cursor.visible = true;
+            if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
+
+            if (Time.unscaledTime >= _nextAutoRefreshTime)
+            {
+                _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
+                RefreshCurrentVenue(manual: false);
             }
         }
 
@@ -135,16 +166,19 @@ public sealed class AnalystPanelController : IDisposable
         }
 
         _venues = _collector.GetPlayerVenues();
-        if (preferredVenue != null && _venues.Count > 0)
+        var targetVenue = preferredVenue ?? VenueWindowPatch.LastSelectedVenue;
+        if (targetVenue != null && _venues.Count > 0)
         {
-            int idx = _venues.FindIndex(v => v != null && v.Pointer == preferredVenue.Pointer);
+            int idx = _venues.FindIndex(v => v != null && v.Pointer == targetVenue.Pointer);
             if (idx >= 0) _selectedIndex = idx;
         }
 
         if (_selectedIndex >= _venues.Count) _selectedIndex = 0;
 
         _widgets.RootCanvas.SetActive(true);
-        RefreshCurrentVenue();
+        _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
+        _log.LogInfo($"Panel opened (preferred={(preferredVenue != null ? preferredVenue.EntryName : "hotkey")}, venues={_venues.Count}).");
+        RefreshCurrentVenue(manual: true);
     }
 
     public void Close()
@@ -154,13 +188,14 @@ public sealed class AnalystPanelController : IDisposable
         _widgets?.RootCanvas.SetActive(false);
         Cursor.visible = _cursorWasVisible;
         Cursor.lockState = _previousLockState;
+        _log.LogInfo("Panel closed.");
     }
 
     private void SwitchVenue(int delta)
     {
         if (_venues.Count == 0) return;
         _selectedIndex = (_selectedIndex + delta + _venues.Count) % _venues.Count;
-        RefreshCurrentVenue();
+        RefreshCurrentVenue(manual: true);
     }
 
     private void SelectTab(int tab)
@@ -177,7 +212,7 @@ public sealed class AnalystPanelController : IDisposable
         _widgets.TabAiBg.color = tab == 2 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
     }
 
-    private void RefreshCurrentVenue()
+    private void RefreshCurrentVenue(bool manual)
     {
         if (_widgets == null || _collector == null) return;
 
@@ -192,19 +227,22 @@ public sealed class AnalystPanelController : IDisposable
             _widgets.OverviewText.text = "No player venues detected.\n\nLoad a save where you own or rent at least one venue, then click <b>Refresh</b>.";
             _widgets.ReviewsText.text = "No review data available.";
             UpdateAiHeader();
+            RebuildActiveLayout();
             return;
         }
 
         if (_selectedIndex < 0 || _selectedIndex >= _venues.Count) _selectedIndex = 0;
         var venue = _venues[_selectedIndex];
 
-        var snapshot = _collector.Collect(venue);
+        var snapshot = _collector.Collect(venue, logSummary: manual, invalidatePriceAdvisorCache: manual);
         if (snapshot == null)
         {
             _widgets.OverviewText.text = "Could not collect venue data. Check BepInEx/LogOutput.log for details.";
+            RebuildActiveLayout();
             return;
         }
 
+        _lastUpdatedStamp = DateTime.Now.ToString("HH:mm:ss");
         var report = DeterministicAnalyzer.Analyze(snapshot);
         _currentSnapshot = snapshot;
         _currentReport = report;
@@ -214,6 +252,20 @@ public sealed class AnalystPanelController : IDisposable
         RenderOverview(snapshot, report);
         RenderReviews(snapshot, report);
         RenderAiCachedState(report);
+        RebuildActiveLayout();
+    }
+
+    private void RebuildActiveLayout()
+    {
+        if (_widgets == null) return;
+        try
+        {
+            Canvas.ForceUpdateCanvases();
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.OverviewContent);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.ReviewsContent);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.AiContent);
+        }
+        catch { }
     }
 
     private void RenderHeader(VenueSnapshot s, DiagnosticsReport r)
@@ -221,7 +273,8 @@ public sealed class AnalystPanelController : IDisposable
         if (_widgets == null) return;
 
         _widgets.VenueTitleText.text = $"{Escape(s.VenueName)}  <size=16><color=#7AD7F0>({_selectedIndex + 1}/{_venues.Count})</color></size>";
-        _widgets.VenueSubtitleText.text = $"{Escape(s.DistrictName)}  |  Lv.{s.Level}  |  Day {s.CurrentDay}  |  Health: <b>{r.OverallHealthScore}/100</b>  |  Rating: <b>{s.AvgReviewScore:0.00}/5</b>";
+        string stamp = string.IsNullOrEmpty(_lastUpdatedStamp) ? "" : $"  |  Updated {_lastUpdatedStamp}";
+        _widgets.VenueSubtitleText.text = $"{Escape(s.DistrictName)}  |  Lv.{s.Level}  |  Day {s.CurrentDay}  |  Health: <b>{r.OverallHealthScore}/100</b>  |  Rating: <b>{s.AvgReviewScore:0.00}/5</b>{stamp}";
         _widgets.PriceAdvisorBadge.text = s.PriceAdvisorActive
             ? $"<color=#64E6A0>PriceAdvisor: Active ({s.PriceAdvisorTargetSatisfaction:0}%)</color>"
             : "<color=#E6C664>PriceAdvisor: Fallback</color>";

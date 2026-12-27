@@ -5,6 +5,7 @@ using Nivalis.GhostSystem.Ai;
 using Nivalis.GhostSystem.CustomerLoop;
 using Nivalis.InventorySystem;
 using Nivalis.Locale;
+using Nivalis.Locale.UI;
 using NivalisAnalyst.Core.Models;
 using NivalisAnalyst.Plugin.Config;
 using NivalisAnalyst.Plugin.Integrations;
@@ -19,6 +20,7 @@ public sealed class GameDataCollector
     private readonly ManualLogSource _log;
     private readonly AnalystConfig _config;
     private readonly PriceAdvisorBridge _priceAdvisor;
+    private readonly HashSet<string> _loggedSectionErrors = new(StringComparer.OrdinalIgnoreCase);
 
     public GameDataCollector(ManualLogSource log, AnalystConfig config, PriceAdvisorBridge priceAdvisor)
     {
@@ -30,6 +32,26 @@ public sealed class GameDataCollector
     public List<Venue> GetPlayerVenues()
     {
         var result = new List<Venue>();
+        try
+        {
+            // Preferred: official game helper used by VenueWindow itself.
+            var il2cppList = new Il2CppSystem.Collections.Generic.List<Venue>();
+            VenueWindow.GetNavigableVenues(il2cppList);
+            for (int i = 0; i < il2cppList.Count; i++)
+            {
+                var v = il2cppList[i];
+                if (v != null) result.Add(v);
+            }
+
+            if (result.Count > 0)
+                return result;
+        }
+        catch (Exception ex)
+        {
+            LogSectionError("GetNavigableVenues", ex);
+        }
+
+        // Strict fallback: PlayerOwned only.
         try
         {
             var manager = VenueManager.Instance;
@@ -46,7 +68,7 @@ public sealed class GameDataCollector
                 if (v == null) continue;
                 var rt = manager.GetRuntimeData(v);
                 if (rt == null) continue;
-                if (rt.PlayerOwned || rt.OwnershipType != OwnershipType.None)
+                if (rt.PlayerOwned)
                 {
                     result.Add(v);
                 }
@@ -54,13 +76,13 @@ public sealed class GameDataCollector
         }
         catch (Exception ex)
         {
-            _log.LogWarning($"Failed to list player venues: {ex.Message}");
+            LogSectionError("GetPlayerVenuesFallback", ex);
         }
 
         return result;
     }
 
-    public VenueSnapshot? Collect(Venue? venue)
+    public VenueSnapshot? Collect(Venue? venue, bool logSummary = false, bool invalidatePriceAdvisorCache = false)
     {
         if (venue == null) return null;
 
@@ -74,6 +96,10 @@ public sealed class GameDataCollector
 
             _priceAdvisor.Initialize(_config.UsePriceAdvisorIfPresent.Value);
             bool paActive = _config.UsePriceAdvisorIfPresent.Value && _priceAdvisor.IsActive;
+            if (paActive && invalidatePriceAdvisorCache)
+            {
+                _priceAdvisor.InvalidateCache();
+            }
             float targetSat = _priceAdvisor.ReadTargetSatisfaction(_config.FallbackTargetSatisfaction.Value);
 
             int currentDay = SafeGetCurrentDay();
@@ -114,7 +140,7 @@ public sealed class GameDataCollector
 
             // Menu items + PriceAdvisor integration
             var menuItemsManaged = CollectMenuItemObjects(rt);
-            var (menuSnapshots, menuIngredients) = CollectMenuSnapshots(venue, rt, menuItemsManaged, demoGroupsRaw, locPrefs, paActive);
+            var (menuSnapshots, menuIngredients) = CollectMenuSnapshots(venue, rt, menuItemsManaged, demoGroupsRaw, locPrefs, paActive, targetSat);
 
             // Demographic snapshots with computed menu satisfaction
             var demoSnapshots = BuildDemographicSnapshots(rt, demoGroupsRaw, menuSnapshots);
@@ -129,7 +155,7 @@ public sealed class GameDataCollector
                 (rt.FoodProcessors != null ? rt.FoodProcessors.Count : 0) +
                 (rt.IngredientProcessors != null ? rt.IngredientProcessors.Count : 0);
 
-            return new VenueSnapshot
+            var snapshot = new VenueSnapshot
             {
                 VenueId = venue.Pointer.ToString("X"),
                 VenueName = venueName,
@@ -181,6 +207,17 @@ public sealed class GameDataCollector
                 PriceAdvisorActive = paActive,
                 PriceAdvisorTargetSatisfaction = targetSat
             };
+
+            if (logSummary)
+            {
+                _log.LogInfo($"Snapshot '{snapshot.VenueName}' ({snapshot.DistrictName}) Day {snapshot.CurrentDay}: " +
+                             $"rating={snapshot.AvgReviewScore:0.00}, reviews={snapshot.Reviews.Count}, " +
+                             $"tables={snapshot.TablesCount}, seats={snapshot.SeatsCount}, uncovered={snapshot.UncoveredSeatsCount}, " +
+                             $"menu={snapshot.MenuItems.Count}, staff={snapshot.Staff.TotalStaff}, " +
+                             $"clean={snapshot.CleanlinessScore * 100:0}%, PA={(snapshot.PriceAdvisorActive ? "active" : "fallback")}.");
+            }
+
+            return snapshot;
         }
         catch (Exception ex)
         {
@@ -394,7 +431,7 @@ public sealed class GameDataCollector
         return list;
     }
 
-    private static StaffSnapshot CollectStaff(VenueAreaGhost rt)
+    private StaffSnapshot CollectStaff(VenueAreaGhost rt)
     {
         int total = 0, cooks = 0, servers = 0, cleaners = 0, managers = 0, aboutToQuit = 0;
         float happinessSum = 0f;
@@ -430,7 +467,10 @@ public sealed class GameDataCollector
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LogSectionError("CollectStaff", ex);
+        }
 
         return new StaffSnapshot
         {
@@ -444,7 +484,7 @@ public sealed class GameDataCollector
         };
     }
 
-    private static (List<(DemographicGroup Group, float Share)> Groups, Il2CppSystem.Collections.Generic.HashSet<int>? Prefs) CollectRawDemographics(int sceneIndex)
+    private (List<(DemographicGroup Group, float Share)> Groups, Il2CppSystem.Collections.Generic.HashSet<int>? Prefs) CollectRawDemographics(int sceneIndex)
     {
         var groups = new List<(DemographicGroup Group, float Share)>();
         if (sceneIndex < 0) return (groups, null);
@@ -474,8 +514,9 @@ public sealed class GameDataCollector
 
             return (groups, loc.localPreferencesHashSet);
         }
-        catch
+        catch (Exception ex)
         {
+            LogSectionError("CollectRawDemographics", ex);
             return (groups, null);
         }
     }
@@ -497,16 +538,50 @@ public sealed class GameDataCollector
         return list;
     }
 
+    private static (int MinCents, int MaxCents) ComputePriceRangeCents(Venue venue, ItemType? meal, int fallbackCurrentCents)
+    {
+        int min = meal != null && meal.MinMealPrice > 0 ? meal.MinMealPrice : 100;
+        int max = 0;
+        if (meal != null && meal.MaxMealPrice > 0)
+        {
+            float mult = 1f;
+            try { mult = Math.Max(0.1f, venue.GetPriceMultiplier()); } catch { }
+            max = (int)(meal.MaxMealPrice * mult / 100f) * 100;
+        }
+
+        if (max < min)
+        {
+            max = Math.Max(min, fallbackCurrentCents > 0 ? fallbackCurrentCents * 2 : min);
+        }
+
+        return (min, max);
+    }
+
     private (List<MenuItemSnapshot> Items, HashSet<IntPtr> MenuIngredients) CollectMenuSnapshots(
         Venue venue,
         VenueAreaGhost rt,
         List<MealMenuItem> menuItems,
         List<(DemographicGroup Group, float Share)> demoGroups,
         Il2CppSystem.Collections.Generic.HashSet<int>? locPrefs,
-        bool usePriceAdvisor)
+        bool usePriceAdvisor,
+        float targetSat)
     {
         var snapshots = new List<MenuItemSnapshot>();
         var ingredientPtrs = new HashSet<IntPtr>();
+        var ranges = new Dictionary<IntPtr, (int, int)>();
+
+        foreach (var item in menuItems)
+        {
+            try
+            {
+                ranges[item.Pointer] = ComputePriceRangeCents(venue, item.Meal, item.Price);
+            }
+            catch { }
+        }
+
+        Dictionary<IntPtr, int>? plannedPrices = usePriceAdvisor
+            ? _priceAdvisor.TryComputeMenuPlan(venue, menuItems, ranges, targetSat)
+            : null;
 
         foreach (var item in menuItems)
         {
@@ -516,8 +591,9 @@ public sealed class GameDataCollector
                 var meal = item.Meal;
                 string name = meal?.Name ?? (recipe != null && recipe.Output.type != null ? recipe.Output.type.Name ?? "Item" : "Item");
                 bool isDrink = meal != null && meal.IsDrink;
-                int minPrice = meal != null ? Math.Max(1, meal.MinMealPrice) : 1;
-                int maxPrice = meal != null ? Math.Max(minPrice, meal.MaxMealPrice) : Math.Max(minPrice, item.Price * 2);
+                var (minPrice, maxPrice) = ranges.TryGetValue(item.Pointer, out var r)
+                    ? r
+                    : ComputePriceRangeCents(venue, meal, item.Price);
                 int orders = 0;
                 try
                 {
@@ -547,18 +623,20 @@ public sealed class GameDataCollector
                 MenuItemSnapshot? snap = null;
                 if (usePriceAdvisor)
                 {
-                    snap = _priceAdvisor.TryEvaluateMenuItem(venue, item, menuItems, minPrice, maxPrice, item.Price, name, isDrink, orders, supplyState);
+                    int forced = plannedPrices != null && plannedPrices.TryGetValue(item.Pointer, out int pp) ? pp : -1;
+                    snap = _priceAdvisor.TryEvaluateMenuItem(venue, item, menuItems, minPrice, maxPrice, item.Price, name, isDrink, orders, supplyState, forced);
                 }
 
                 if (snap == null && recipe != null)
                 {
                     float currentSat = PriceAdvisorBridge.EvaluateNativeRecipeScore(demoGroups, locPrefs, recipe, item.Price);
+                    int coinPrice = PriceAdvisorBridge.ToCoins(item.Price);
                     snap = new MenuItemSnapshot
                     {
                         Name = name,
                         IsDrink = isDrink,
-                        CurrentPrice = item.Price,
-                        SuggestedPrice = item.Price,
+                        CurrentPrice = coinPrice,
+                        SuggestedPrice = coinPrice,
                         PriceSource = "NativeFallback",
                         CurrentSatisfaction = currentSat,
                         SuggestedSatisfaction = currentSat,
@@ -569,9 +647,9 @@ public sealed class GameDataCollector
 
                 if (snap != null) snapshots.Add(snap);
             }
-            catch
+            catch (Exception ex)
             {
-                // Skip unreadable menu item.
+                LogSectionError("CollectMenuSnapshots", ex);
             }
         }
 
@@ -662,8 +740,7 @@ public sealed class GameDataCollector
                     checkedCount++;
                     string name = outputItem.Name ?? "Recipe";
                     bool isDrink = def.Drink || outputItem.IsDrink;
-                    int minPrice = Math.Max(1, outputItem.MinMealPrice);
-                    int maxPrice = Math.Max(minPrice, outputItem.MaxMealPrice);
+                    var (minPrice, maxPrice) = ComputePriceRangeCents(venue, outputItem, 0);
 
                     int shared = 0;
                     if (recipe.Inputs != null)
@@ -691,8 +768,8 @@ public sealed class GameDataCollector
                         {
                             Name = name,
                             IsDrink = isDrink,
-                            SuggestedPrice = midPrice,
-                            EstimatedProfit = estProfit,
+                            SuggestedPrice = PriceAdvisorBridge.ToCoins(midPrice),
+                            EstimatedProfit = PriceAdvisorBridge.ToCoinsDouble(estProfit),
                             Satisfaction = sat,
                             SharedIngredientsCount = shared,
                             Source = "NativeFallback"
@@ -704,7 +781,10 @@ public sealed class GameDataCollector
                 catch { }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LogSectionError("CollectRecommendedNewRecipes", ex);
+        }
 
         return candidates
             .OrderByDescending(c => c.Satisfaction * 0.6 + c.EstimatedProfit * 0.4 + c.SharedIngredientsCount * 3.0)
@@ -712,7 +792,7 @@ public sealed class GameDataCollector
             .ToList();
     }
 
-    private static LevelRequirementsSnapshot? CollectNextLevelRequirements(VenueAreaGhost rt)
+    private LevelRequirementsSnapshot? CollectNextLevelRequirements(VenueAreaGhost rt)
     {
         try
         {
@@ -732,8 +812,9 @@ public sealed class GameDataCollector
                 RequiredFridgeStorage = next.numFridgeStorage != null && next.numFridgeStorage.HasValue ? next.numFridgeStorage.Value : null
             };
         }
-        catch
+        catch (Exception ex)
         {
+            LogSectionError("CollectNextLevelRequirements", ex);
             return null;
         }
     }
@@ -775,6 +856,14 @@ public sealed class GameDataCollector
 
     private static float NormalizeCleanliness(float raw)
         => raw > 1.5f ? Math.Clamp(raw / 100f, 0f, 1f) : Math.Clamp(raw, 0f, 1f);
+
+    private void LogSectionError(string section, Exception ex)
+    {
+        if (_loggedSectionErrors.Add(section))
+        {
+            _log.LogWarning($"Collector section '{section}' failed: {ex.Message}");
+        }
+    }
 
     private static T Safe<T>(Func<T> fn, T fallback)
     {
