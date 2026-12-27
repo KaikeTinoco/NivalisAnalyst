@@ -9,6 +9,7 @@ using NivalisAnalyst.Core.Models;
 using NivalisAnalyst.Plugin.Collectors;
 using NivalisAnalyst.Plugin.Config;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace NivalisAnalyst.Plugin.UI;
 
@@ -37,6 +38,7 @@ public sealed class AnalystPanelController : IDisposable
     private CancellationTokenSource? _aiCts;
     private bool _aiBusy;
     private bool _disposed;
+    private bool _inputErrorLogged;
 
     public AnalystPanelController(ManualLogSource log, AnalystConfig config, GameDataCollector collector, Transform uiRoot)
     {
@@ -71,6 +73,7 @@ public sealed class AnalystPanelController : IDisposable
         AnalystPanelBuilder.BindClick(_widgets.TabAiButton, () => SelectTab(2));
         AnalystPanelBuilder.BindClick(_widgets.AiCycleProviderButton, CycleAiProvider);
         AnalystPanelBuilder.BindClick(_widgets.AiAnalyzeButton, OnAiButtonClicked);
+        _widgets.HintText.text = $"{_config.ToggleKey.Value} / Esc to close";
         UpdateAiHeader();
     }
 
@@ -89,14 +92,29 @@ public sealed class AnalystPanelController : IDisposable
             }
         }
 
-        if (Input.GetKeyDown(_config.ToggleKey.Value))
+        try
         {
-            if (_isOpen) Close();
-            else OpenForVenue(null);
+            var kb = Keyboard.current;
+            if (kb == null) return;
+
+            var toggleKey = _config.ToggleKey.Value;
+            if (toggleKey != Key.None && kb[toggleKey]?.wasPressedThisFrame == true)
+            {
+                if (_isOpen) Close();
+                else OpenForVenue(null);
+            }
+            else if (_isOpen && kb.escapeKey?.wasPressedThisFrame == true)
+            {
+                Close();
+            }
         }
-        else if (_isOpen && Input.GetKeyDown(KeyCode.Escape))
+        catch (Exception ex)
         {
-            Close();
+            if (!_inputErrorLogged)
+            {
+                _inputErrorLogged = true;
+                _log.LogError($"Input polling failed: {ex.Message}");
+            }
         }
     }
 

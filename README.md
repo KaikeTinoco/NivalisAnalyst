@@ -54,7 +54,7 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
    ```text
    Nivalis Nights\BepInEx\plugins\NivalisAnalyst\
    ```
-3. Launch the game once to generate `BepInEx\config\nivalis.analyst.cfg`.
+3. Launch the game once to generate `BepInEx\config\com.kaikdev.nivalis.analyst.cfg`.
 
 ### Linux / Steam Deck (Proton)
 1. Ensure Steam launch options include:
@@ -68,7 +68,7 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
 
 ---
 
-## Configuration (`BepInEx/config/nivalis.analyst.cfg`)
+## Configuration (`BepInEx/config/com.kaikdev.nivalis.analyst.cfg`)
 
 Also editable in-game via **NivalisModDeck**.
 

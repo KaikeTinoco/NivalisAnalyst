@@ -1,12 +1,12 @@
 using BepInEx.Configuration;
 using NivalisAnalyst.Core.AI;
-using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace NivalisAnalyst.Plugin.Config;
 
 public sealed class AnalystConfig
 {
-    public ConfigEntry<KeyCode> ToggleKey { get; }
+    public ConfigEntry<Key> ToggleKey { get; }
     public ConfigEntry<bool> InjectVenueButton { get; }
     public ConfigEntry<string> ReportLanguage { get; }
     public ConfigEntry<int> MaxReviewsInPrompt { get; }
@@ -30,7 +30,7 @@ public sealed class AnalystConfig
         ToggleKey = config.Bind(
             "General",
             "ToggleKey",
-            KeyCode.F7,
+            Key.F7,
             "Keyboard shortcut to open or close the NivalisAnalyst panel.");
 
         InjectVenueButton = config.Bind(

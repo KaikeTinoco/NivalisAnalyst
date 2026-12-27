@@ -53,7 +53,7 @@ public sealed class AiClient : IDisposable
             && string.IsNullOrWhiteSpace(config.ApiKey))
         {
             return Failure(config.Preset, model,
-                $"API key is required for {config.Preset}. Set it in BepInEx/config/nivalis.analyst.cfg or switch to Ollama.", sw);
+                $"API key is required for {config.Preset}. Set it in BepInEx/config/com.kaikdev.nivalis.analyst.cfg or switch to Ollama.", sw);
         }
 
         string endpoint;
@@ -257,7 +257,7 @@ public sealed class AiClient : IDisposable
         return status switch
         {
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
-                $"Authentication failed (HTTP {(int)status}) for {config.Preset}. Check your API key in BepInEx/config/nivalis.analyst.cfg.",
+                $"Authentication failed (HTTP {(int)status}) for {config.Preset}. Check your API key in BepInEx/config/com.kaikdev.nivalis.analyst.cfg.",
             HttpStatusCode.NotFound =>
                 config.Preset == AiProviderPreset.Ollama
                     ? $"Ollama model '{model}' not found (HTTP 404). Run 'ollama pull {model}' or pick an installed model."

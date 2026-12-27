@@ -13,6 +13,7 @@ public sealed class AnalystPanelWidgets
     public TextMeshProUGUI VenueTitleText { get; init; } = null!;
     public TextMeshProUGUI VenueSubtitleText { get; init; } = null!;
     public TextMeshProUGUI PriceAdvisorBadge { get; init; } = null!;
+    public TextMeshProUGUI HintText { get; init; } = null!;
 
     public Button PrevVenueButton { get; init; } = null!;
     public Button NextVenueButton { get; init; } = null!;
@@ -199,6 +200,7 @@ public static class AnalystPanelBuilder
             VenueTitleText = titleText,
             VenueSubtitleText = subtitleText,
             PriceAdvisorBadge = paBadge,
+            HintText = hintText,
             PrevVenueButton = prevBtn,
             NextVenueButton = nextBtn,
             RefreshButton = refreshBtn,
