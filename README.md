@@ -1,0 +1,125 @@
+# NivalisAnalyst
+
+An in-game venue diagnostics & AI advisor mod for **Nivalis Nights** (**BepInEx 6 IL2CPP / .NET 6**).
+
+NivalisAnalyst combines an **instant, offline deterministic engine** with an **optional, on-demand AI advisor** (local Ollama or any OpenAI-compatible cloud/local API) to help you improve venue ratings, balance capacity, protect outdoor seating from rain/snow, align pricing with **Nivalis Price Advisor**, and plan decorations, menu additions, and level upgrades.
+
+---
+
+## Features
+
+- **Hybrid Architecture (Works 100% Offline):**
+  - The **deterministic C# engine** instantly evaluates **7 pillars** with zero LLM latency or GPU usage:
+    1. **Reviews** — Aggregates structured root-cause flags directly from game reviews (`WasOrderTaken`, `AllFoodDelivered`, `RestaurantCleanliness`, `RainDiscomfort`, `SnowDiscomfort`, `FurnitureComfort`, `ServiceQuality`).
+    2. **Pricing & Menu** — Compares active menu prices against suggestions and highlights open menu slots with recommended recipes.
+    3. **Demographics Fit** — Matches district customer shares against menu satisfaction and preferred/disliked furniture styles.
+    4. **Capacity & Demand** — Detects **Overbooking**, **Underutilized** seating, and **Safe Expansion (`X -> Y` seats/tables)** without hurting ratings.
+    5. **Cleanliness** — Combines current cleanliness score, review complaints, and cleaner coverage.
+    6. **Comfort, Weather & Decorations** — Flags uncovered seats when rain/snow hurts reviews (recommends umbrellas/covers), worn/decayed furniture, stolen pieces, free decoration spots, and missing **next-level upgrade** requirements.
+    7. **Operations & Stock** — Monitors low-stock recipes, crafting errors, normal/fridge storage capacity, and staff happiness / quit risk.
+  - The **optional AI Advisor** consumes a compact pre-computed JSON snapshot (never asking the LLM to guess math) and returns a prioritized action plan tailored to the selected report language (`pt-BR`, `en-US`, etc.).
+
+- **Read-Only Synergy with `Nivalis Price Advisor`:**
+  - Automatically detects `nivalis.priceadvisor` as a soft dependency via reflection.
+  - Reuses `NivalisPriceAdvisor`'s `TargetSatisfaction` and price/recipe calculations so recommendations stay aligned.
+  - If `Nivalis Price Advisor` is not installed (or updates change an internal signature), falls back gracefully to native game formulas.
+
+- **Native uGUI Panel (`F7` + `VenueWindow` Button):**
+  - **Overview** tab: venue switcher (`<` / `>`), overall health score, 7 pillar scores, capacity assessment, prioritized findings, and menu snapshot.
+  - **Reviews** tab: quantitative root-cause counts + scrollable recent reviews with issue tags.
+  - **AI Advisor** tab: quick provider switcher, **Analyze with AI** / **Cancel**, cache freshness badge (`Up to date` / `Outdated`), and scrollable report.
+  - Injects an **AI Analyst** button into the in-game `VenueWindow` header to open focused on the active venue.
+
+- **VRAM-Friendly & Secret-Safe AI Client:**
+  - Local **Ollama** preset uses `/api/chat` with `keep_alive: 0` by default so models unload from VRAM right after replying.
+  - Cloud/local OpenAI-compatible presets: **Gemini**, **OpenRouter** (e.g., `nousresearch/hermes-3-llama-3.1-8b`), **OpenAI**, and **Custom** (LM Studio, `llama.cpp`, local Hermes servers).
+  - API keys are never written to `BepInEx/LogOutput.log`, and error messages are sanitized (`[REDACTED]`).
+
+---
+
+## Requirements
+
+- **Nivalis Nights** (Steam)
+- **BepInEx 6 (Unity IL2CPP x64)** — tested against `6.0.0-be.788` (Unity `2020.3.49f1`, `.NET 6.0.7`)
+- *(Optional)* **Nivalis Price Advisor** (`nivalis.priceadvisor`) for aligned pricing/recipe recommendations
+- *(Optional)* **Ollama** or an API key for cloud AI analysis
+
+---
+
+## Installation
+
+### Windows
+1. Install **BepInEx 6 IL2CPP** into your `Nivalis Nights` folder.
+2. Copy `NivalisAnalyst.Plugin.dll` and `NivalisAnalyst.Core.dll` into:
+   ```text
+   Nivalis Nights\BepInEx\plugins\NivalisAnalyst\
+   ```
+3. Launch the game once to generate `BepInEx\config\nivalis.analyst.cfg`.
+
+### Linux / Steam Deck (Proton)
+1. Ensure Steam launch options include:
+   ```text
+   WINEDLLOVERRIDES="winhttp=n,b" %command%
+   ```
+2. Copy both DLLs into:
+   ```text
+   ~/.local/share/Steam/steamapps/common/Nivalis Nights/BepInEx/plugins/NivalisAnalyst/
+   ```
+
+---
+
+## Configuration (`BepInEx/config/nivalis.analyst.cfg`)
+
+Also editable in-game via **NivalisModDeck**.
+
+| Section | Key | Default | Description |
+|---|---|---|---|
+| `General` | `ToggleKey` | `F7` | Hotkey to open/close the panel |
+| `General` | `InjectVenueButton` | `true` | Adds an `AI Analyst` button to `VenueWindow` |
+| `General` | `ReportLanguage` | `pt-BR` | Output language for AI reports (`pt-BR`, `en-US`, etc.) |
+| `General` | `MaxReviewsInPrompt` | `25` | Max reviews sent to AI (prioritizes negative/neutral) |
+| `AI` | `ProviderPreset` | `Ollama` | `Ollama`, `Gemini`, `OpenRouter`, `OpenAI`, or `Custom` |
+| `AI` | `Model` | `qwen2.5:7b` | Model identifier for the chosen preset |
+| `AI` | `OllamaBaseUrl` | `http://127.0.0.1:11434` | Local Ollama base URL |
+| `AI` | `OllamaKeepAlive` | `0` | `0` unloads the model from VRAM after each call |
+| `AI` | `CustomEndpointUrl` | `""` | Full `/v1/chat/completions` URL for `Custom` preset |
+| `AI` | `ApiKey` | `""` | Secret key (cloud / authenticated Custom only; never logged) |
+| `AI` | `TimeoutSeconds` | `90` | Request timeout in seconds |
+| `Integration` | `UsePriceAdvisorIfPresent` | `true` | Enable read-only `NivalisPriceAdvisor` integration |
+| `Integration` | `FallbackTargetSatisfaction` | `80` | Target satisfaction % when Price Advisor is absent |
+
+### Provider Examples
+
+- **Local Ollama (default):**
+  - `ProviderPreset = Ollama`
+  - `Model = qwen2.5:7b` (or lighter 3B–4B quantized models if VRAM is tight)
+  - `OllamaKeepAlive = 0`
+- **Google Gemini:**
+  - `ProviderPreset = Gemini`
+  - `Model = gemini-2.5-flash`
+  - `ApiKey = <your Gemini API key>`
+- **OpenRouter (Hermes & others):**
+  - `ProviderPreset = OpenRouter`
+  - `Model = nousresearch/hermes-3-llama-3.1-8b`
+  - `ApiKey = <your OpenRouter API key>`
+- **Custom OpenAI-Compatible (LM Studio / llama.cpp / local Hermes):**
+  - `ProviderPreset = Custom`
+  - `CustomEndpointUrl = http://127.0.0.1:8080/v1/chat/completions`
+  - `Model = hermes-3`
+
+---
+
+## Building from Source
+
+Requires the **.NET 8 SDK** (targets `net6.0` for the mod/core and `net8.0` for xUnit tests).
+
+```bash
+# Run unit tests (no game required)
+dotnet test NivalisAnalyst.sln
+
+# Build and deploy plugin directly into your Nivalis Nights folder
+dotnet build src/NivalisAnalyst.Plugin/NivalisAnalyst.Plugin.csproj -c Release -p:DeployToGame=true
+
+# Override game directory if installed elsewhere
+NIVALIS_GAME_DIR="/path/to/Nivalis Nights" dotnet build src/NivalisAnalyst.Plugin/NivalisAnalyst.Plugin.csproj -c Release -p:DeployToGame=true
+```
