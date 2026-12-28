@@ -35,7 +35,7 @@ public sealed class AnalystPanelController : IDisposable
     private readonly Transform _uiRoot;
     private AnalystPanelWidgets? _widgets;
 
-    private AnalystTheme _theme = AnalystTheme.Cyan;
+    private AnalystTheme _theme = AnalystTheme.Obsidian;
     private bool _greenhouseMode;
     private string _lastVenueName = "";
     private string _lastGreenhouseName = "";
@@ -148,7 +148,7 @@ public sealed class AnalystPanelController : IDisposable
         AnalystPanelBuilder.BindClick(_widgets.ModeGreenhouseButton, () => SwitchMode(greenhouseMode: true));
         AnalystPanelBuilder.BindClick(_widgets.AiCycleProviderButton, CycleAiProvider);
         AnalystPanelBuilder.BindClick(_widgets.AiAnalyzeButton, OnAiButtonClicked);
-        _widgets.HintText.text = $"{_config.ToggleKey.Value} / Esc";
+        _widgets.HintText.text = $"{_config.ToggleKey.Value} / Esc  ·  1-3";
         AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
         UpdateAiHeader();
     }
@@ -167,6 +167,8 @@ public sealed class AnalystPanelController : IDisposable
             if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
 
             HandleWindowDrag();
+            HandleMouseWheelScroll();
+            HandleKeyboardNavigation();
 
             if (_aiBusy && Time.unscaledTime >= _nextAiUiTick)
             {
@@ -259,6 +261,152 @@ public sealed class AnalystPanelController : IDisposable
         catch
         {
             _isDragging = false;
+        }
+    }
+
+    private void HandleMouseWheelScroll()
+    {
+        if (_widgets == null) return;
+
+        try
+        {
+            var mouse = Mouse.current;
+            if (mouse == null) return;
+
+            float scrollY = mouse.scroll.ReadValue().y;
+            if (Mathf.Abs(scrollY) < 0.01f) return;
+
+            Vector2 mousePos = mouse.position.ReadValue();
+            ScrollViewWidgets? target = ResolveHoveredScrollView(mousePos);
+            if (target == null) return;
+
+            float mag = Mathf.Abs(scrollY) >= 10f ? Mathf.Abs(scrollY) / 120f : Mathf.Abs(scrollY);
+            float step = Mathf.Sign(scrollY) * Mathf.Clamp(mag, 0.25f, 3f);
+            ScrollByPixels(target, -step * 90f);
+        }
+        catch { }
+    }
+
+    private void HandleKeyboardNavigation()
+    {
+        if (_widgets == null) return;
+
+        try
+        {
+            var kb = Keyboard.current;
+            if (kb == null) return;
+
+            if (kb.digit1Key?.wasPressedThisFrame == true) SelectTab(0);
+            else if (kb.digit2Key?.wasPressedThisFrame == true) SelectTab(1);
+            else if (kb.digit3Key?.wasPressedThisFrame == true) SelectTab(2);
+            else if (kb.leftBracketKey?.wasPressedThisFrame == true) SwitchEntity(-1);
+            else if (kb.rightBracketKey?.wasPressedThisFrame == true) SwitchEntity(1);
+            else if (kb.downArrowKey?.wasPressedThisFrame == true) ScrollByPixels(ResolveKeyboardScrollTarget(), 70f);
+            else if (kb.upArrowKey?.wasPressedThisFrame == true) ScrollByPixels(ResolveKeyboardScrollTarget(), -70f);
+            else if (kb.pageDownKey?.wasPressedThisFrame == true) ScrollByPixels(ResolveKeyboardScrollTarget(), 280f);
+            else if (kb.pageUpKey?.wasPressedThisFrame == true) ScrollByPixels(ResolveKeyboardScrollTarget(), -280f);
+        }
+        catch { }
+    }
+
+    private ScrollViewWidgets? ResolveHoveredScrollView(Vector2 mousePos)
+    {
+        if (_widgets == null) return null;
+
+        if (_activeTab == 0)
+        {
+            if (RectTransformUtility.RectangleContainsScreenPoint(_widgets.MainScroll.Viewport, mousePos, null))
+                return _widgets.MainScroll;
+            if (RectTransformUtility.RectangleContainsScreenPoint(_widgets.SideScroll.Viewport, mousePos, null))
+                return _widgets.SideScroll;
+            return null;
+        }
+
+        if (_activeTab == 1)
+            return RectTransformUtility.RectangleContainsScreenPoint(_widgets.SecondaryScroll.Viewport, mousePos, null)
+                ? _widgets.SecondaryScroll
+                : null;
+
+        return RectTransformUtility.RectangleContainsScreenPoint(_widgets.AiScroll.Viewport, mousePos, null)
+            ? _widgets.AiScroll
+            : null;
+    }
+
+    private ScrollViewWidgets ResolveKeyboardScrollTarget()
+    {
+        if (_widgets == null) throw new InvalidOperationException("Widgets not initialized.");
+
+        try
+        {
+            var mouse = Mouse.current;
+            if (mouse != null)
+            {
+                var hovered = ResolveHoveredScrollView(mouse.position.ReadValue());
+                if (hovered != null) return hovered;
+            }
+        }
+        catch { }
+
+        return _activeTab switch
+        {
+            1 => _widgets.SecondaryScroll,
+            2 => _widgets.AiScroll,
+            _ => _widgets.MainScroll
+        };
+    }
+
+    private static void ScrollByPixels(ScrollViewWidgets sw, float deltaY)
+    {
+        float contentH = sw.Content.rect.height;
+        float viewportH = sw.Viewport.rect.height;
+        float maxY = Mathf.Max(0f, contentH - viewportH);
+        if (maxY <= 1f)
+        {
+            ResetScrollToTop(sw);
+            return;
+        }
+
+        sw.Scroll.StopMovement();
+        Vector2 pos = sw.Content.anchoredPosition;
+        float newY = Mathf.Clamp(pos.y + deltaY, 0f, maxY);
+        sw.Content.anchoredPosition = new Vector2(pos.x, newY);
+        sw.Scroll.verticalNormalizedPosition = Mathf.Clamp01(1f - newY / maxY);
+    }
+
+    private static void ResetScrollToTop(ScrollViewWidgets sw)
+    {
+        try
+        {
+            sw.Scroll.StopMovement();
+            Vector2 pos = sw.Content.anchoredPosition;
+            sw.Content.anchoredPosition = new Vector2(pos.x, 0f);
+            sw.Scroll.verticalNormalizedPosition = 1f;
+        }
+        catch { }
+    }
+
+    private void ResetAllScrollsToTop()
+    {
+        if (_widgets == null) return;
+        ResetScrollToTop(_widgets.MainScroll);
+        ResetScrollToTop(_widgets.SideScroll);
+        ResetScrollToTop(_widgets.SecondaryScroll);
+        ResetScrollToTop(_widgets.AiScroll);
+    }
+
+    private static float ReadSafeScroll(ScrollViewWidgets sw, float fallback)
+    {
+        try
+        {
+            float contentH = sw.Content.rect.height;
+            float viewportH = sw.Viewport.rect.height;
+            if (contentH > viewportH + 2f)
+                return Mathf.Clamp01(sw.Scroll.verticalNormalizedPosition);
+            return 1f;
+        }
+        catch
+        {
+            return fallback;
         }
     }
 
@@ -386,6 +534,7 @@ public sealed class AnalystPanelController : IDisposable
         if (_widgets != null)
             AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
         RefreshCurrent(manual: true, forceRebuild: true);
+        ResetAllScrollsToTop();
         PersistUiState();
     }
 
@@ -396,6 +545,7 @@ public sealed class AnalystPanelController : IDisposable
             if (_greenhouses.Count == 0) return;
             _selectedGhIndex = (_selectedGhIndex + delta + _greenhouses.Count) % _greenhouses.Count;
             RefreshCurrentGreenhouse(manual: true, forceRebuild: true);
+            ResetAllScrollsToTop();
             PersistUiState();
             return;
         }
@@ -403,6 +553,7 @@ public sealed class AnalystPanelController : IDisposable
         if (_venues.Count == 0) return;
         _selectedIndex = (_selectedIndex + delta + _venues.Count) % _venues.Count;
         RefreshCurrentVenue(manual: true, forceRebuild: true);
+        ResetAllScrollsToTop();
         PersistUiState();
     }
 
@@ -441,16 +592,22 @@ public sealed class AnalystPanelController : IDisposable
             _currentReport = null;
             _lastRenderedKey = "EMPTY_VENUE";
             _widgets.VenueTitleText.text = "NIVALIS ANALYST";
-            _widgets.VenueSubtitleText.text = "No owned/rented venues found yet. Load a venue save and click Refresh.";
-            UiKit.SetKpiCard(_widgets.Kpi1, "Health Score", "--", "No venue", 0f, _theme.TextMuted, _theme);
-            UiKit.SetKpiCard(_widgets.Kpi2, "Rating", "--", "0 reviews", 0f, _theme.TextMuted, _theme);
-            UiKit.SetKpiCard(_widgets.Kpi3, "Capacity", "--", "0 seats", 0f, _theme.TextMuted, _theme);
-            UiKit.SetKpiCard(_widgets.Kpi4, "Price Advisor", "Idle", "Waiting", 0f, _theme.TextMuted, _theme);
-            UiKit.ClearChildren(_widgets.LeftScroll.Content);
-            UiKit.ClearChildren(_widgets.RightScroll.Content);
+            _widgets.VenueSubtitleText.text = "No owned or rented venues detected.";
+            UiKit.SetVerdictBanner(
+                _widgets.VerdictBanner, _theme,
+                "--", _theme.TextMuted, "HEALTH",
+                "No player venues detected yet",
+                "Load a save where you own or rent at least one venue, then click Refresh.",
+                ("Rating", "--", _theme.TextMuted, "0 reviews"),
+                ("Capacity", "--", _theme.TextMuted, "0 seats"),
+                ("Price Advisor", "Idle", _theme.TextMuted, "Waiting"));
+
+            UiKit.ClearChildren(_widgets.MainScroll.Content);
+            UiKit.ClearChildren(_widgets.SideScroll.Content);
             UiKit.ClearChildren(_widgets.SecondaryScroll.Content);
-            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.Info,
-                "<b>No player venues detected.</b>\nLoad a save where you own or rent at least one venue, then click <b>Refresh</b>.");
+            UiKit.CreateMessageBlock(_widgets.MainScroll.Content, _theme, _widgets.BodyFont, _theme.Info,
+                "EMPTY", "No player venues found",
+                "Load a save with at least one owned or rented venue and click Refresh to generate diagnostics.");
             UpdateAiHeader();
             RebuildActiveLayout();
             return;
@@ -462,9 +619,10 @@ public sealed class AnalystPanelController : IDisposable
         var snapshot = _collector.Collect(venue, logSummary: manual, invalidatePriceAdvisorCache: manual);
         if (snapshot == null)
         {
-            UiKit.ClearChildren(_widgets.RightScroll.Content);
-            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.Critical,
-                "<b>Could not collect venue data.</b>\nCheck BepInEx/LogOutput.log for details.");
+            UiKit.ClearChildren(_widgets.MainScroll.Content);
+            UiKit.CreateMessageBlock(_widgets.MainScroll.Content, _theme, _widgets.BodyFont, _theme.Critical,
+                "ERROR", "Could not collect venue data",
+                "An error occurred while reading game state. Check BepInEx/LogOutput.log for details and click Refresh.");
             RebuildActiveLayout();
             return;
         }
@@ -476,113 +634,135 @@ public sealed class AnalystPanelController : IDisposable
         _cache.StoreDiagnostics(report);
 
         string renderKey = $"V|{snapshot.VenueId}|{report.SnapshotFingerprint}|{_theme.Name}";
-        RenderVenueHeaderAndKpis(snapshot, report);
+        RenderVenueHeaderAndBanner(snapshot, report);
 
         if (forceRebuild || !string.Equals(_lastRenderedKey, renderKey, StringComparison.Ordinal))
         {
             _lastRenderedKey = renderKey;
-            RenderVenueOverviewCards(snapshot, report);
-            RenderVenueReviewCards(snapshot, report);
+            RenderVenueOverview(snapshot, report);
+            RenderVenueReviews(snapshot, report);
             RenderAiCachedState(report);
             RebuildActiveLayout();
         }
     }
 
-    private void RenderVenueHeaderAndKpis(VenueSnapshot s, DiagnosticsReport r)
+    private void RenderVenueHeaderAndBanner(VenueSnapshot s, DiagnosticsReport r)
     {
         if (_widgets == null) return;
         _widgets.VenueTitleText.text = $"{UiKit.Escape(s.VenueName)}  <size=14><color={_theme.AccentHex}>({_selectedIndex + 1}/{_venues.Count})</color></size>";
         _widgets.VenueSubtitleText.text = $"{UiKit.Escape(s.DistrictName)}  ·  Lv.{s.Level}  ·  Day {s.CurrentDay}  ·  Updated {_lastUpdatedStamp}";
 
-        UiKit.SetKpiCard(_widgets.Kpi1, "Health Score", $"{r.OverallHealthScore}/100",
-            $"{r.Findings.Count(f => f.Severity == FindingSeverity.Critical)} critical · {r.Findings.Count(f => f.Severity == FindingSeverity.Warning)} warn",
-            r.OverallHealthScore / 100f, _theme.ColorForScore(r.OverallHealthScore), _theme);
+        int critCount = r.Findings.Count(f => f.Severity == FindingSeverity.Critical);
+        int warnCount = r.Findings.Count(f => f.Severity == FindingSeverity.Warning);
 
-        int starsFilled = Math.Clamp((int)Math.Round(s.AvgReviewScore), 0, 5);
-        string starGlyph = new string('★', starsFilled) + new string('☆', 5 - starsFilled);
-        UiKit.SetKpiCard(_widgets.Kpi2, "Rating", $"{s.AvgReviewScore:0.00}  <size=14>{starGlyph}</size>",
-            $"{r.ReviewIssues.AnalyzedCount} recent ({r.ReviewIssues.PositiveCount}+ / {r.ReviewIssues.NegativeCount}-)",
-            s.AvgReviewScore / 5f, _theme.ColorForScore((int)(s.AvgReviewScore * 20)), _theme);
-
+        string capLabel = FormatCapacityStatus(r.Capacity);
         Color capColor = r.Capacity.Status switch
         {
             CapacityStatus.Overbooked => _theme.Critical,
             CapacityStatus.CanExpand => _theme.Good,
             CapacityStatus.Underutilized => _theme.Warning,
-            _ => _theme.Accent
+            _ => _theme.TextPrimary
         };
-        string capValue = r.Capacity.Status == CapacityStatus.CanExpand
-            ? $"Expand {r.Capacity.CurrentSeats} -> {r.Capacity.RecommendedTargetSeats}"
-            : r.Capacity.Status.ToString();
-        UiKit.SetKpiCard(_widgets.Kpi3, "Capacity", capValue,
-            $"{s.SeatsCount} seats · {s.TablesCount} tables · {s.Staff.TotalStaff} staff",
-            r.Capacity.Status == CapacityStatus.Overbooked ? 0.25f : r.Capacity.Status == CapacityStatus.Underutilized ? 0.5f : 0.92f,
-            capColor, _theme);
 
-        UiKit.SetKpiCard(_widgets.Kpi4, "Price Advisor",
-            s.PriceAdvisorActive ? $"Active ({s.PriceAdvisorTargetSatisfaction:0}%)" : "Fallback",
-            $"{s.MenuItems.Count} menu items · Clean {s.CleanlinessScore * 100:0}%",
-            s.PriceAdvisorActive ? 1f : 0.65f,
-            s.PriceAdvisorActive ? _theme.Good : _theme.Warning, _theme);
+        string verdictTitle = critCount > 0
+            ? $"{critCount} critical issue(s) need attention"
+            : r.Capacity.Status == CapacityStatus.CanExpand
+                ? $"Ready to expand: {r.Capacity.CurrentSeats} -> {r.Capacity.RecommendedTargetSeats} seats"
+                : r.Capacity.Status == CapacityStatus.Overbooked
+                    ? "Venue is overbooked"
+                    : warnCount > 0
+                        ? $"{warnCount} warning(s) to tune"
+                        : "Venue is running smoothly";
+
+        string verdictSub = $"{capLabel}  ·  {s.SeatsCount} seats, {s.TablesCount} tables, {s.Staff.TotalStaff} staff  ·  {critCount} critical, {warnCount} warnings";
+
+        UiKit.SetVerdictBanner(
+            _widgets.VerdictBanner, _theme,
+            $"{r.OverallHealthScore}",
+            _theme.ColorForScore(r.OverallHealthScore),
+            "HEALTH",
+            verdictTitle,
+            verdictSub,
+            ("Rating", $"{s.AvgReviewScore:0.00} / 5", _theme.ColorForScore((int)(s.AvgReviewScore * 20)),
+                $"{r.ReviewIssues.AnalyzedCount} reviews ({r.ReviewIssues.PositiveCount}+ / {r.ReviewIssues.NegativeCount}-)"),
+            ("Price Advisor", s.PriceAdvisorActive ? $"Active ({s.PriceAdvisorTargetSatisfaction:0}%)" : "Fallback",
+                s.PriceAdvisorActive ? _theme.Good : _theme.Warning,
+                $"{s.MenuItems.Count} menu item(s)"),
+            ("Capacity", capLabel, capColor,
+                $"Clean {s.CleanlinessScore * 100:0}% · Comfort {(s.AverageFurnitureComfort <= 1.5f ? s.AverageFurnitureComfort * 100f : s.AverageFurnitureComfort):0}%"));
     }
 
-    private void RenderVenueOverviewCards(VenueSnapshot s, DiagnosticsReport r)
+    private void RenderVenueOverview(VenueSnapshot s, DiagnosticsReport r)
     {
         if (_widgets == null) return;
-        var left = _widgets.LeftScroll.Content;
-        var right = _widgets.RightScroll.Content;
-        UiKit.ClearChildren(left);
-        UiKit.ClearChildren(right);
+        var main = _widgets.MainScroll.Content;
+        var side = _widgets.SideScroll.Content;
+        UiKit.ClearChildren(main);
+        UiKit.ClearChildren(side);
 
-        // Left column: Pillar bars + quick environment/capacity stats
-        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Pillar Scores");
-        foreach (var p in r.Pillars)
-        {
-            UiKit.CreatePillarBarRow(left, _theme, _widgets.BodyFont, p.Label, p.Score, p.Summary);
-        }
-
-        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Operations & Comfort");
-        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Cleanliness", s.CleanlinessScore * 100f, 90f, 100f, "%");
-        float comfortPct = s.AverageFurnitureComfort <= 1.5f ? s.AverageFurnitureComfort * 100f : s.AverageFurnitureComfort;
-        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Comfort", comfortPct, 85f, 100f, "%");
-        UiKit.CreateCompactInfoCard(left, _theme, _widgets.BodyFont, _theme.Info,
-            $"<b>Uncovered Seats:</b> {s.UncoveredSeatsCount}/{s.SeatsCount}\n" +
-            $"<b>Decorations:</b> {s.DecorationsCount} placed  ·  {s.AvailableDecorationSpots} free spots\n" +
-            $"<b>Staff:</b> {s.Staff.Cooks}C / {s.Staff.Servers}S / {s.Staff.Cleaners}CL / {s.Staff.Managers}M  ·  Hap {s.Staff.AverageHappiness:0}%\n" +
-            $"<b>Storage:</b> Norm {s.StorageNormalUsed}/{s.StorageNormalCapacity}  ·  Fridge {s.StorageFridgeUsed}/{s.StorageFridgeCapacity}", 12f);
-
-        // Right column: Prioritized finding cards + Menu pricing cards
-        UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, $"Prioritized Findings ({r.Findings.Count})");
+        // Main left column (63%): Prioritized Findings + aligned Menu & Pricing table
+        UiKit.CreateSectionHeader(main, _theme, _widgets.TitleFont, $"Prioritized Findings ({r.Findings.Count})", "Action Queue");
         if (r.Findings.Count == 0)
         {
-            UiKit.CreateCompactInfoCard(right, _theme, _widgets.BodyFont, _theme.Good,
-                "<b>Everything looks balanced!</b>\nNo critical issues or urgent bottlenecks detected.");
+            UiKit.CreateMessageBlock(main, _theme, _widgets.BodyFont, _theme.Good,
+                "CLEAR", "Everything looks balanced",
+                "No critical issues or urgent bottlenecks detected in customer reviews, seating, comfort, or stock.");
         }
         else
         {
             foreach (var f in r.Findings)
             {
-                UiKit.CreateFindingCard(right, _theme, _widgets.BodyFont, f.Severity, f.Title, f.Evidence, f.Recommendation);
+                UiKit.CreateFindingRow(main, _theme, _widgets.BodyFont, f.Severity, f.Title, f.Evidence, f.Recommendation);
             }
         }
 
         if (s.MenuItems.Count > 0)
         {
-            UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, $"Menu & Pricing ({s.MenuItems.Count})");
-            foreach (var m in s.MenuItems)
+            UiKit.CreateSectionHeader(main, _theme, _widgets.TitleFont, $"Menu & Pricing ({s.MenuItems.Count})");
+            UiKit.CreateTableHeader(main, _theme, _widgets.BodyFont,
+                new TableColumnSpec("Dish", 160f, true, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Price", 118f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Sat", 62f, false, TMPro.TextAlignmentOptions.MidlineRight),
+                new TableColumnSpec("Supply", 132f, false, TMPro.TextAlignmentOptions.MidlineRight));
+
+            for (int i = 0; i < s.MenuItems.Count; i++)
             {
+                var m = s.MenuItems[i];
                 bool aligned = m.SuggestedPrice <= 0 || m.CurrentPrice == m.SuggestedPrice;
-                Color stripe = aligned ? _theme.Good : (m.CurrentPrice > m.SuggestedPrice ? _theme.Warning : _theme.Info);
-                string priceLine = aligned
+                string priceCell = aligned
                     ? $"{m.CurrentPrice}c <color={_theme.GoodHex}>(aligned)</color>"
                     : $"{m.CurrentPrice}c -> <color={_theme.AccentHex}><b>{m.SuggestedPrice}c</b></color>";
-                UiKit.CreateCompactInfoCard(right, _theme, _widgets.BodyFont, stripe,
-                    $"<b>{UiKit.Escape(m.Name)}</b>  ·  {priceLine}  ·  Sat <b>{m.CurrentSatisfaction:0}%</b>  ·  <color={_theme.MutedHex}>{m.SupplyState}</color>", 12.5f);
+                Color supplyColor = string.Equals(m.SupplyState, "Nominal", StringComparison.OrdinalIgnoreCase)
+                    ? _theme.TextMuted
+                    : _theme.Warning;
+
+                UiKit.CreateTableRow(main, _theme, _widgets.BodyFont, i % 2 == 1,
+                    new TableColumnSpec($"<b>{UiKit.Escape(m.Name)}</b>", 160f, true, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec(priceCell, 118f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"<b>{m.CurrentSatisfaction:0}%</b>", 62f, false, TMPro.TextAlignmentOptions.MidlineRight),
+                    new TableColumnSpec($"<color={UiKit.ToHex(supplyColor)}>{UiKit.Escape(m.SupplyState)}</color>", 132f, false, TMPro.TextAlignmentOptions.MidlineRight));
             }
         }
+
+        // Side right column (37%): Pillar Scores + Operations & Comfort
+        UiKit.CreateSectionHeader(side, _theme, _widgets.TitleFont, "Pillar Scores");
+        foreach (var p in r.Pillars)
+        {
+            UiKit.CreatePillarRow(side, _theme, _widgets.BodyFont, p.Label, p.Score, p.Summary);
+        }
+
+        UiKit.CreateSectionHeader(side, _theme, _widgets.TitleFont, "Operations & Comfort");
+        UiKit.CreateMeterRow(side, _theme, _widgets.BodyFont, "Cleanliness", s.CleanlinessScore * 100f, 90f, 100f, "%");
+        float comfortPct = s.AverageFurnitureComfort <= 1.5f ? s.AverageFurnitureComfort * 100f : s.AverageFurnitureComfort;
+        UiKit.CreateMeterRow(side, _theme, _widgets.BodyFont, "Comfort", comfortPct, 85f, 100f, "%");
+        UiKit.CreateKeyValueBlock(side, _theme, _widgets.BodyFont,
+            ("Uncovered Seats", $"{s.UncoveredSeatsCount}/{s.SeatsCount}"),
+            ("Decorations", $"{s.DecorationsCount} placed  ·  {s.AvailableDecorationSpots} free spot(s)"),
+            ("Staff", $"{s.Staff.Cooks}C / {s.Staff.Servers}S / {s.Staff.Cleaners}CL / {s.Staff.Managers}M  ·  Hap {s.Staff.AverageHappiness:0}%"),
+            ("Storage", $"Norm {s.StorageNormalUsed}/{s.StorageNormalCapacity}  ·  Fridge {s.StorageFridgeUsed}/{s.StorageFridgeCapacity}"));
     }
 
-    private void RenderVenueReviewCards(VenueSnapshot s, DiagnosticsReport r)
+    private void RenderVenueReviews(VenueSnapshot s, DiagnosticsReport r)
     {
         if (_widgets == null) return;
         var container = _widgets.SecondaryScroll.Content;
@@ -590,23 +770,29 @@ public sealed class AnalystPanelController : IDisposable
 
         var ri = r.ReviewIssues;
         UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, "Root-Cause Summary");
-        UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Accent,
-            $"<b>Analyzed:</b> {ri.AnalyzedCount}  (<color={_theme.GoodHex}>{ri.PositiveCount}+</color> / <color={_theme.CriticalHex}>{ri.NegativeCount}-</color>)    " +
-            $"<b>Untaken Orders:</b> {ri.OrdersNotTaken}    <b>Missing Food:</b> {ri.IncompleteDeliveries}    <b>Service:</b> {ri.ServiceQualityIssues}\n" +
-            $"<b>Rain Hits:</b> {ri.RainDiscomfortCount}    <b>Snow Hits:</b> {ri.SnowDiscomfortCount}    <b>Uncovered:</b> {s.UncoveredSeatsCount}/{s.SeatsCount}    " +
-            $"<b>Cleanliness:</b> {ri.CleanlinessIssues}    <b>Comfort:</b> {ri.FurnitureComfortIssues}" +
-            (ri.MostMentionedProblemItems.Count > 0 ? $"\n<b>Most Criticized:</b> <color={_theme.WarningHex}>{UiKit.Escape(string.Join(", ", ri.MostMentionedProblemItems))}</color>" : ""), 12.5f);
+
+        var summaryPairs = new List<(string Key, string Value)>
+        {
+            ("Analyzed", $"{ri.AnalyzedCount}  (<color={_theme.GoodHex}>{ri.PositiveCount}+</color> / <color={_theme.CriticalHex}>{ri.NegativeCount}-</color>)    Untaken Orders: {ri.OrdersNotTaken}    Missing Food: {ri.IncompleteDeliveries}    Service: {ri.ServiceQualityIssues}"),
+            ("Environment", $"Rain Hits: {ri.RainDiscomfortCount}    Snow Hits: {ri.SnowDiscomfortCount}    Uncovered: {s.UncoveredSeatsCount}/{s.SeatsCount}    Cleanliness: {ri.CleanlinessIssues}    Comfort: {ri.FurnitureComfortIssues}")
+        };
+        if (ri.MostMentionedProblemItems.Count > 0)
+            summaryPairs.Add(("Most Criticized", $"<color={_theme.WarningHex}>{UiKit.Escape(string.Join(", ", ri.MostMentionedProblemItems))}</color>"));
+
+        UiKit.CreateKeyValueBlock(container, _theme, _widgets.BodyFont, summaryPairs.ToArray());
 
         UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Recent Reviews ({s.Reviews.Count})");
         if (s.Reviews.Count == 0)
         {
-            UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Info, "No customer reviews recorded yet.");
+            UiKit.CreateMessageBlock(container, _theme, _widgets.BodyFont, _theme.Info,
+                "EMPTY", "No customer reviews recorded yet",
+                "Serve customers for a day in this venue, then click Refresh to inspect review root causes.");
         }
         else
         {
             foreach (var rev in s.Reviews.Take(35))
             {
-                UiKit.CreateReviewCard(container, _theme, _widgets.BodyFont, rev);
+                UiKit.CreateReviewRow(container, _theme, _widgets.BodyFont, rev);
             }
         }
     }
@@ -622,16 +808,22 @@ public sealed class AnalystPanelController : IDisposable
             _currentGhReport = null;
             _lastRenderedKey = "EMPTY_GH";
             _widgets.VenueTitleText.text = "GREENHOUSE HELPER";
-            _widgets.VenueSubtitleText.text = "No owned/rented greenhouses found yet. Acquire one and click Refresh.";
-            UiKit.SetKpiCard(_widgets.Kpi1, "GH Health", "--", "No greenhouse", 0f, _theme.TextMuted, _theme);
-            UiKit.SetKpiCard(_widgets.Kpi2, "Farming", "--", "Lv.--", 0f, _theme.TextMuted, _theme);
-            UiKit.SetKpiCard(_widgets.Kpi3, "Expansion", "--", "0 modules", 0f, _theme.TextMuted, _theme);
-            UiKit.SetKpiCard(_widgets.Kpi4, "Venue Demand", "--", "0 crops", 0f, _theme.TextMuted, _theme);
-            UiKit.ClearChildren(_widgets.LeftScroll.Content);
-            UiKit.ClearChildren(_widgets.RightScroll.Content);
+            _widgets.VenueSubtitleText.text = "No owned or rented greenhouses detected.";
+            UiKit.SetVerdictBanner(
+                _widgets.VerdictBanner, _theme,
+                "--", _theme.TextMuted, "GH HEALTH",
+                "No player greenhouses detected yet",
+                "Acquire or rent a greenhouse, then click Refresh for crop and expansion guidance.",
+                ("Modules", "--", _theme.TextMuted, "0 installed"),
+                ("Expansion", "--", _theme.TextMuted, "Waiting"),
+                ("Venue Crops", "--", _theme.TextMuted, "0 tracked"));
+
+            UiKit.ClearChildren(_widgets.MainScroll.Content);
+            UiKit.ClearChildren(_widgets.SideScroll.Content);
             UiKit.ClearChildren(_widgets.SecondaryScroll.Content);
-            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.GreenhouseAccent,
-                "<b>No player greenhouses detected.</b>\nOnce you own or rent a greenhouse, click <b>Refresh</b> for crop, module, environment, and expansion guidance.");
+            UiKit.CreateMessageBlock(_widgets.MainScroll.Content, _theme, _widgets.BodyFont, _theme.GreenhouseAccent,
+                "EMPTY", "No player greenhouses found",
+                "Once you own or rent a greenhouse, click Refresh for planting, module, environment, and expansion advice.");
             UpdateAiHeader();
             RebuildActiveLayout();
             return;
@@ -643,9 +835,10 @@ public sealed class AnalystPanelController : IDisposable
         var snapshot = _ghCollector.Collect(gh, logSummary: manual);
         if (snapshot == null)
         {
-            UiKit.ClearChildren(_widgets.RightScroll.Content);
-            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.Critical,
-                "<b>Could not collect greenhouse data.</b>\nCheck BepInEx/LogOutput.log for details.");
+            UiKit.ClearChildren(_widgets.MainScroll.Content);
+            UiKit.CreateMessageBlock(_widgets.MainScroll.Content, _theme, _widgets.BodyFont, _theme.Critical,
+                "ERROR", "Could not collect greenhouse data",
+                "An error occurred while reading greenhouse state. Check BepInEx/LogOutput.log for details and click Refresh.");
             RebuildActiveLayout();
             return;
         }
@@ -656,109 +849,139 @@ public sealed class AnalystPanelController : IDisposable
         _currentGhReport = report;
 
         string renderKey = $"G|{snapshot.GreenhouseId}|{report.SnapshotFingerprint}|{_theme.Name}";
-        RenderGreenhouseHeaderAndKpis(snapshot, report);
+        RenderGreenhouseHeaderAndBanner(snapshot, report);
 
         if (forceRebuild || !string.Equals(_lastRenderedKey, renderKey, StringComparison.Ordinal))
         {
             _lastRenderedKey = renderKey;
-            RenderGreenhouseOverviewCards(snapshot, report);
-            RenderGreenhouseModulesAndCropsCards(snapshot, report);
+            RenderGreenhouseOverview(snapshot, report);
+            RenderGreenhouseModulesAndCrops(snapshot, report);
             RenderGreenhouseAiCachedState(report);
             RebuildActiveLayout();
         }
     }
 
-    private void RenderGreenhouseHeaderAndKpis(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
+    private void RenderGreenhouseHeaderAndBanner(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
     {
         if (_widgets == null) return;
         _widgets.VenueTitleText.text = $"{UiKit.Escape(s.GreenhouseName)}  <size=14><color={UiKit.ToHex(_theme.GreenhouseAccent)}>({_selectedGhIndex + 1}/{_greenhouses.Count})</color></size>";
         _widgets.VenueSubtitleText.text = $"Farming Lv.{s.FarmingLevel}  ·  Day {s.CurrentDay}  ·  GH {s.OwnedGreenhousesCount}/{s.TotalGreenhousesInGame}  ·  Updated {_lastUpdatedStamp}";
 
-        UiKit.SetKpiCard(_widgets.Kpi1, "GH Health", $"{r.OverallHealthScore}/100",
-            $"{r.Findings.Count(f => f.Severity == FindingSeverity.Critical)} critical · {r.Findings.Count(f => f.Severity == FindingSeverity.Warning)} warn",
-            r.OverallHealthScore / 100f, _theme.ColorForScore(r.OverallHealthScore), _theme);
-
         int activeMods = s.Modules.Count(m => m.IsPlanted);
-        float activeRatio = s.Modules.Count > 0 ? activeMods / (float)s.Modules.Count : 0f;
-        UiKit.SetKpiCard(_widgets.Kpi2, "Modules", $"{activeMods}/{s.Modules.Count}",
-            $"{s.Modules.Count(m => m.ReadyForHarvest)} ready · Farming Lv.{s.FarmingLevel}",
-            activeRatio, _theme.GreenhouseAccent, _theme);
+        int emptyMods = s.Modules.Count - activeMods;
+        int covered = s.VenueCropDemands.Count(d => d.CurrentlyGrowingCount > 0);
+        int totalDem = s.VenueCropDemands.Count;
+        int missing = Math.Max(0, totalDem - covered);
 
+        string expLabel = FormatExpansionStatus(r.Expansion);
         Color expColor = r.Expansion.Status switch
         {
             GreenhouseExpansionStatus.OptimizeFirst => _theme.Warning,
             GreenhouseExpansionStatus.ExpandStorage => _theme.Warning,
             GreenhouseExpansionStatus.AddModules => _theme.Good,
-            GreenhouseExpansionStatus.AcquireNewGreenhouse => _theme.Accent,
-            _ => _theme.Info
+            GreenhouseExpansionStatus.AcquireNewGreenhouse => _theme.GreenhouseAccent,
+            _ => _theme.TextPrimary
         };
-        string expVal = r.Expansion.Status == GreenhouseExpansionStatus.AddModules
-            ? $"Add ({r.Expansion.CurrentModules} -> {r.Expansion.RecommendedTargetModules})"
-            : r.Expansion.Status.ToString();
-        UiKit.SetKpiCard(_widgets.Kpi3, "Expansion", expVal,
-            $"{s.Upgrades.Count(u => u.IsOwned)}/{s.Upgrades.Count} upgrades · Compost {(s.HasCompost ? "ON" : "OFF")}",
-            r.Expansion.Status == GreenhouseExpansionStatus.OptimizeFirst ? 0.45f : 0.9f, expColor, _theme);
 
-        int covered = s.VenueCropDemands.Count(d => d.CurrentlyGrowingCount > 0);
-        int totalDem = s.VenueCropDemands.Count;
+        string verdictTitle = missing > 0 && emptyMods > 0
+            ? $"{emptyMods} empty module(s), {missing} venue crop(s) missing"
+            : expLabel;
+
+        int critCount = r.Findings.Count(f => f.Severity == FindingSeverity.Critical);
+        int warnCount = r.Findings.Count(f => f.Severity == FindingSeverity.Warning);
+        string verdictSub = $"Farming Lv.{s.FarmingLevel}  ·  {s.Upgrades.Count(u => u.IsOwned)}/{s.Upgrades.Count} upgrades  ·  {critCount} critical, {warnCount} warnings";
+
         float demRatio = totalDem > 0 ? covered / (float)totalDem : 1f;
-        UiKit.SetKpiCard(_widgets.Kpi4, "Venue Crops", totalDem > 0 ? $"{covered}/{totalDem}" : "None",
-            totalDem > 0 ? "growing for active menus" : "no plant dishes active",
-            demRatio, _theme.ColorForScore((int)(demRatio * 100)), _theme);
+
+        UiKit.SetVerdictBanner(
+            _widgets.VerdictBanner, _theme,
+            $"{r.OverallHealthScore}",
+            _theme.ColorForScore(r.OverallHealthScore),
+            "GH HEALTH",
+            verdictTitle,
+            verdictSub,
+            ("Modules", $"{activeMods}/{s.Modules.Count}", _theme.GreenhouseAccent,
+                $"{s.Modules.Count(m => m.ReadyForHarvest)} ready · {emptyMods} empty"),
+            ("Expansion", expLabel, expColor,
+                $"Compost {(s.HasCompost ? "ON" : "OFF")}"),
+            ("Venue Crops", totalDem > 0 ? $"{covered}/{totalDem}" : "None",
+                _theme.ColorForScore((int)(demRatio * 100)),
+                totalDem > 0 ? "growing for menus" : "no plant dishes active"));
     }
 
-    private void RenderGreenhouseOverviewCards(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
+    private void RenderGreenhouseOverview(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
     {
         if (_widgets == null) return;
-        var left = _widgets.LeftScroll.Content;
-        var right = _widgets.RightScroll.Content;
-        UiKit.ClearChildren(left);
-        UiKit.ClearChildren(right);
+        var main = _widgets.MainScroll.Content;
+        var side = _widgets.SideScroll.Content;
+        UiKit.ClearChildren(main);
+        UiKit.ClearChildren(side);
 
-        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Pillar Scores");
-        foreach (var p in r.Pillars)
-        {
-            UiKit.CreatePillarBarRow(left, _theme, _widgets.BodyFont, p.Label, p.Score, p.Summary);
-        }
-
-        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Environment Targets");
-        var env = r.EnvironmentTarget;
-        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Temperature", env.CurrentTemp, env.TargetTemp, 40f, "°");
-        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Humidity", env.CurrentHumidity, env.TargetHumidity, 100f, "%");
-        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Brightness", env.CurrentBrightness, env.TargetBrightness, 100f, "%");
-        UiKit.CreateCompactInfoCard(left, _theme, _widgets.BodyFont, _theme.GreenhouseAccent,
-            $"<color={_theme.SecondaryHex}>{UiKit.Escape(env.Rationale)}</color>\n" +
-            $"<b>Compost:</b> {(s.HasCompost ? $"Active (+{s.CompostSpeedBonus * 100:0}%)" : "Inactive")} ({s.CompostingMachinesCount} machine(s))\n" +
-            $"<b>Storage:</b> Norm {s.StorageNormalUsed}/{s.StorageNormalCapacity}  ·  Fridge {s.StorageFridgeUsed}/{s.StorageFridgeCapacity}", 11.5f);
-
-        // Right column: What to Plant + Findings
+        // Main left column (63%): What to Plant table + Findings & Progression
         if (r.PlantingRecommendations.Count > 0)
         {
-            UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, "What to Plant Now");
-            foreach (var rec in r.PlantingRecommendations.Take(6))
+            UiKit.CreateSectionHeader(main, _theme, _widgets.TitleFont, "What to Plant Now", $"Top {Math.Min(6, r.PlantingRecommendations.Count)}");
+            UiKit.CreateTableHeader(main, _theme, _widgets.BodyFont,
+                new TableColumnSpec("Crop", 122f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Priority", 72f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Module", 170f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Why", 140f, true, TMPro.TextAlignmentOptions.MidlineLeft));
+
+            var topRecs = r.PlantingRecommendations.Take(6).ToList();
+            for (int i = 0; i < topRecs.Count; i++)
             {
-                Color stripe = rec.Priority == "High" ? _theme.Critical : rec.Priority == "Medium" ? _theme.Warning : _theme.Info;
-                string modTag = !string.IsNullOrWhiteSpace(rec.CompatibleInstalledModule)
-                    ? $"<color={_theme.GoodHex}>[Fits: {UiKit.Escape(rec.CompatibleInstalledModule)}]</color>"
+                var rec = topRecs[i];
+                Color priColor = rec.Priority == "High" ? _theme.Critical : rec.Priority == "Medium" ? _theme.Warning : _theme.Info;
+                string modCell = !string.IsNullOrWhiteSpace(rec.CompatibleInstalledModule)
+                    ? $"<color={_theme.GoodHex}>Fits: {UiKit.Escape(rec.CompatibleInstalledModule)}</color>"
                     : rec.RequiresHigherFarmingLevel
-                        ? $"<color={_theme.MutedHex}>[Needs {UiKit.Escape(rec.RequiredModuleToBuy)} Lv.{rec.RequiredFarmingLevel}]</color>"
+                        ? $"<color={_theme.MutedHex}>Lv.{rec.RequiredFarmingLevel}: {UiKit.Escape(rec.RequiredModuleToBuy)}</color>"
                         : !string.IsNullOrWhiteSpace(rec.RequiredModuleToBuy)
-                            ? $"<color={_theme.WarningHex}>[Buy: {UiKit.Escape(rec.RequiredModuleToBuy)}]</color>"
-                            : "";
-                UiKit.CreateCompactInfoCard(right, _theme, _widgets.BodyFont, stripe,
-                    $"<color={UiKit.ToHex(stripe)}><b>[{rec.Priority.ToUpperInvariant()}]</b></color>  <b>{UiKit.Escape(rec.CropName)}</b>  {modTag}\n" +
-                    $"<color={_theme.SecondaryHex}>{UiKit.Escape(rec.Reason)}</color>", 12.5f);
+                            ? $"<color={_theme.WarningHex}>Buy: {UiKit.Escape(rec.RequiredModuleToBuy)}</color>"
+                            : "<color=" + _theme.MutedHex + ">Any compatible</color>";
+
+                UiKit.CreateTableRow(main, _theme, _widgets.BodyFont, i % 2 == 1,
+                    new TableColumnSpec($"<b>{UiKit.Escape(rec.CropName)}</b>", 122f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"<color={UiKit.ToHex(priColor)}><b>{rec.Priority.ToUpperInvariant()}</b></color>", 72f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec(modCell, 170f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"<color={_theme.SecondaryHex}>{UiKit.Escape(rec.Reason)}</color>", 140f, true, TMPro.TextAlignmentOptions.MidlineLeft));
             }
         }
 
-        UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, $"Findings & Progression ({r.Findings.Count})");
-        foreach (var f in r.Findings)
+        UiKit.CreateSectionHeader(main, _theme, _widgets.TitleFont, $"Findings & Progression ({r.Findings.Count})");
+        if (r.Findings.Count == 0)
         {
-            UiKit.CreateFindingCard(right, _theme, _widgets.BodyFont, f.Severity, f.Title, f.Evidence, f.Recommendation);
+            UiKit.CreateMessageBlock(main, _theme, _widgets.BodyFont, _theme.Good,
+                "CLEAR", "Greenhouse is dialed in",
+                "Active modules cover menu crop demand and environment settings match target values.");
         }
+        else
+        {
+            foreach (var f in r.Findings)
+            {
+                UiKit.CreateFindingRow(main, _theme, _widgets.BodyFont, f.Severity, f.Title, f.Evidence, f.Recommendation);
+            }
+        }
+
+        // Side right column (37%): Pillar Scores + Environment Targets (0..100%)
+        UiKit.CreateSectionHeader(side, _theme, _widgets.TitleFont, "Pillar Scores");
+        foreach (var p in r.Pillars)
+        {
+            UiKit.CreatePillarRow(side, _theme, _widgets.BodyFont, p.Label, p.Score, p.Summary);
+        }
+
+        UiKit.CreateSectionHeader(side, _theme, _widgets.TitleFont, "Environment Targets");
+        var env = r.EnvironmentTarget;
+        UiKit.CreateMeterRow(side, _theme, _widgets.BodyFont, "Temperature", env.CurrentTemp, env.TargetTemp, 100f, "%");
+        UiKit.CreateMeterRow(side, _theme, _widgets.BodyFont, "Humidity", env.CurrentHumidity, env.TargetHumidity, 100f, "%");
+        UiKit.CreateMeterRow(side, _theme, _widgets.BodyFont, "Brightness", env.CurrentBrightness, env.TargetBrightness, 100f, "%");
+        UiKit.CreateKeyValueBlock(side, _theme, _widgets.BodyFont,
+            ("", UiKit.Escape(env.Rationale)),
+            ("Compost", $"{(s.HasCompost ? $"Active (+{s.CompostSpeedBonus * 100:0}%)" : "Inactive")} ({s.CompostingMachinesCount} machine(s))"),
+            ("Storage", $"Norm {s.StorageNormalUsed}/{s.StorageNormalCapacity}  ·  Fridge {s.StorageFridgeUsed}/{s.StorageFridgeCapacity}"));
     }
 
-    private void RenderGreenhouseModulesAndCropsCards(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
+    private void RenderGreenhouseModulesAndCrops(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
     {
         if (_widgets == null) return;
         var container = _widgets.SecondaryScroll.Content;
@@ -767,46 +990,87 @@ public sealed class AnalystPanelController : IDisposable
         UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Active Venue Crop Demand ({s.VenueCropDemands.Count})");
         if (s.VenueCropDemands.Count == 0)
         {
-            UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Info, "No plant-based ingredients found on active venue menus.");
+            UiKit.CreateMessageBlock(container, _theme, _widgets.BodyFont, _theme.Info,
+                "EMPTY", "No plant-based ingredients on active menus",
+                "Add plant-based dishes to your venues to track crop supply demand here.");
         }
         else
         {
-            foreach (var d in s.VenueCropDemands)
+            UiKit.CreateTableHeader(container, _theme, _widgets.BodyFont,
+                new TableColumnSpec("Crop", 220f, true, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Status", 150f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Used In", 240f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("GH Stock", 110f, false, TMPro.TextAlignmentOptions.MidlineRight));
+
+            for (int i = 0; i < s.VenueCropDemands.Count; i++)
             {
-                Color stripe = d.CurrentlyGrowingCount > 0 ? _theme.Good : d.IsLowStockInAnyVenue ? _theme.Critical : _theme.Warning;
+                var d = s.VenueCropDemands[i];
+                Color statusColor = d.CurrentlyGrowingCount > 0 ? _theme.Good : d.IsLowStockInAnyVenue ? _theme.Critical : _theme.Warning;
                 string badge = d.CurrentlyGrowingCount > 0
                     ? $"GROWING ({d.CurrentlyGrowingCount})"
                     : d.IsLowStockInAnyVenue ? "LOW STOCK" : "MISSING";
-                UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, stripe,
-                    $"<color={UiKit.ToHex(stripe)}><b>[{badge}]</b></color>  <b>{UiKit.Escape(d.CropName)}</b>  ·  {d.UsedInDishesCount} dish(es) in {d.UsedInVenuesCount} venue(s)  ·  GH stock: {d.StockInGreenhouse}", 12.5f);
+
+                UiKit.CreateTableRow(container, _theme, _widgets.BodyFont, i % 2 == 1,
+                    new TableColumnSpec($"<b>{UiKit.Escape(d.CropName)}</b>", 220f, true, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"<color={UiKit.ToHex(statusColor)}><b>[{badge}]</b></color>", 150f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"{d.UsedInDishesCount} dish(es) in {d.UsedInVenuesCount} venue(s)", 240f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"{d.StockInGreenhouse}", 110f, false, TMPro.TextAlignmentOptions.MidlineRight));
             }
         }
 
         UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Installed Modules ({s.Modules.Count})");
         if (s.Modules.Count == 0)
         {
-            UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Warning, "No modules placed yet.");
+            UiKit.CreateMessageBlock(container, _theme, _widgets.BodyFont, _theme.Warning,
+                "EMPTY", "No modules placed yet",
+                "Install farming modules in your greenhouse to start growing crops for your venues.");
         }
         else
         {
             foreach (var m in s.Modules)
             {
-                UiKit.CreateModuleCard(container, _theme, _widgets.BodyFont, m);
+                UiKit.CreateModuleRow(container, _theme, _widgets.BodyFont, m);
             }
         }
 
         if (s.Upgrades.Count > 0)
         {
             UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Greenhouse Upgrades ({s.Upgrades.Count(u => u.IsOwned)}/{s.Upgrades.Count})");
-            foreach (var u in s.Upgrades)
+            UiKit.CreateTableHeader(container, _theme, _widgets.BodyFont,
+                new TableColumnSpec("Upgrade", 240f, true, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Status", 130f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                new TableColumnSpec("Bonus", 240f, false, TMPro.TextAlignmentOptions.MidlineRight));
+
+            for (int i = 0; i < s.Upgrades.Count; i++)
             {
-                Color stripe = u.IsOwned ? _theme.Good : u.IsUnlocked ? _theme.Warning : _theme.TextMuted;
+                var u = s.Upgrades[i];
+                Color statusColor = u.IsOwned ? _theme.Good : u.IsUnlocked ? _theme.Warning : _theme.TextMuted;
                 string badge = u.IsOwned ? "OWNED" : u.IsUnlocked ? $"~{u.BuyPrice}c" : $"LV.{u.RequiredFarmingLevel}";
-                UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, stripe,
-                    $"<color={UiKit.ToHex(stripe)}><b>[{badge}]</b></color>  <b>{UiKit.Escape(u.Name)}</b>  <color={_theme.MutedHex}>(Yield +{u.YieldBonus * 100:0}%, Speed +{u.GrowthSpeedBonus * 100:0}%)</color>", 12.5f);
+
+                UiKit.CreateTableRow(container, _theme, _widgets.BodyFont, i % 2 == 1,
+                    new TableColumnSpec($"<b>{UiKit.Escape(u.Name)}</b>", 240f, true, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"<color={UiKit.ToHex(statusColor)}><b>[{badge}]</b></color>", 130f, false, TMPro.TextAlignmentOptions.MidlineLeft),
+                    new TableColumnSpec($"<color={_theme.SecondaryHex}>Yield +{u.YieldBonus * 100:0}%, Speed +{u.GrowthSpeedBonus * 100:0}%</color>", 240f, false, TMPro.TextAlignmentOptions.MidlineRight));
             }
         }
     }
+
+    private static string FormatCapacityStatus(CapacityAssessment cap) => cap.Status switch
+    {
+        CapacityStatus.CanExpand => $"Expand ({cap.CurrentSeats} -> {cap.RecommendedTargetSeats})",
+        CapacityStatus.Overbooked => "Overbooked",
+        CapacityStatus.Underutilized => "Underutilized",
+        _ => "Balanced"
+    };
+
+    private static string FormatExpansionStatus(GreenhouseExpansionPlan exp) => exp.Status switch
+    {
+        GreenhouseExpansionStatus.OptimizeFirst => "Optimize Active First",
+        GreenhouseExpansionStatus.ExpandStorage => "Expand Storage",
+        GreenhouseExpansionStatus.AddModules => $"Add Modules ({exp.CurrentModules} -> {exp.RecommendedTargetModules})",
+        GreenhouseExpansionStatus.AcquireNewGreenhouse => "New Greenhouse Ready",
+        _ => "Fully Expanded"
+    };
 
     private Venue? FindVenueByName(string name)
     {
@@ -834,11 +1098,30 @@ public sealed class AnalystPanelController : IDisposable
     {
         if (!_restoreScrollOnNextOpen || _widgets == null) return;
         _restoreScrollOnNextOpen = false;
+        RebuildActiveLayout();
+        ApplyRestoredScroll(_widgets.MainScroll, _pendingOverviewScroll);
+        ResetScrollToTop(_widgets.SideScroll);
+        ApplyRestoredScroll(_widgets.SecondaryScroll, _pendingReviewsScroll);
+        ApplyRestoredScroll(_widgets.AiScroll, _pendingAiScroll);
+    }
+
+    private static void ApplyRestoredScroll(ScrollViewWidgets sw, float saved)
+    {
         try
         {
-            _widgets.RightScroll.Scroll.verticalNormalizedPosition = _pendingOverviewScroll;
-            _widgets.SecondaryScroll.Scroll.verticalNormalizedPosition = _pendingReviewsScroll;
-            _widgets.AiScroll.Scroll.verticalNormalizedPosition = _pendingAiScroll;
+            bool canScroll = sw.Content.rect.height > sw.Viewport.rect.height + 2f;
+            if (canScroll && saved > 0.001f && saved < 0.999f)
+            {
+                float maxY = Mathf.Max(0f, sw.Content.rect.height - sw.Viewport.rect.height);
+                sw.Scroll.StopMovement();
+                sw.Scroll.verticalNormalizedPosition = Mathf.Clamp01(saved);
+                Vector2 pos = sw.Content.anchoredPosition;
+                sw.Content.anchoredPosition = new Vector2(pos.x, (1f - Mathf.Clamp01(saved)) * maxY);
+            }
+            else
+            {
+                ResetScrollToTop(sw);
+            }
         }
         catch { }
     }
@@ -852,11 +1135,11 @@ public sealed class AnalystPanelController : IDisposable
 
         if (_widgets != null)
         {
+            _pendingOverviewScroll = ReadSafeScroll(_widgets.MainScroll, _pendingOverviewScroll);
+            _pendingReviewsScroll = ReadSafeScroll(_widgets.SecondaryScroll, _pendingReviewsScroll);
+            _pendingAiScroll = ReadSafeScroll(_widgets.AiScroll, _pendingAiScroll);
             try
             {
-                _pendingOverviewScroll = _widgets.RightScroll.Scroll.verticalNormalizedPosition;
-                _pendingReviewsScroll = _widgets.SecondaryScroll.Scroll.verticalNormalizedPosition;
-                _pendingAiScroll = _widgets.AiScroll.Scroll.verticalNormalizedPosition;
                 _panelOffsetX = _widgets.WindowRoot.anchoredPosition.x;
                 _panelOffsetY = _widgets.WindowRoot.anchoredPosition.y;
             }
@@ -884,8 +1167,8 @@ public sealed class AnalystPanelController : IDisposable
         try
         {
             Canvas.ForceUpdateCanvases();
-            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.LeftScroll.Content);
-            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.RightScroll.Content);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.MainScroll.Content);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.SideScroll.Content);
             LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.SecondaryScroll.Content);
             LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.AiScroll.Content);
         }
@@ -937,8 +1220,8 @@ public sealed class AnalystPanelController : IDisposable
         if (cached.AiResult.Success)
         {
             string status = stale
-                ? $"<color={_theme.WarningHex}>Cached (Outdated — venue changed since Day {cached.GameDay})</color>"
-                : $"<color={_theme.GoodHex}>Cached (Up to date — {cached.AiResult.Provider}/{cached.AiResult.Model}, {cached.AiResult.ElapsedMilliseconds / 1000.0:0.0}s)</color>";
+                ? $"<color={_theme.WarningHex}>Cached (Outdated. Venue changed since Day {cached.GameDay})</color>"
+                : $"<color={_theme.GoodHex}>Cached (Up to date · {cached.AiResult.Provider}/{cached.AiResult.Model}, {cached.AiResult.ElapsedMilliseconds / 1000.0:0.0}s)</color>";
             _widgets.AiCacheStatusText.text = status;
             _widgets.AiOutputText.text = FormatAiText(cached.AiResult.Content);
         }
@@ -974,8 +1257,8 @@ public sealed class AnalystPanelController : IDisposable
         if (cached.Result.Success)
         {
             string status = stale
-                ? $"<color={_theme.WarningHex}>Cached (Outdated — greenhouse changed since Day {cached.GameDay})</color>"
-                : $"<color={_theme.GoodHex}>Cached (Up to date — {cached.Result.Provider}/{cached.Result.Model}, {cached.Result.ElapsedMilliseconds / 1000.0:0.0}s)</color>";
+                ? $"<color={_theme.WarningHex}>Cached (Outdated. Greenhouse changed since Day {cached.GameDay})</color>"
+                : $"<color={_theme.GoodHex}>Cached (Up to date · {cached.Result.Provider}/{cached.Result.Model}, {cached.Result.ElapsedMilliseconds / 1000.0:0.0}s)</color>";
             _widgets.AiCacheStatusText.text = status;
             _widgets.AiOutputText.text = FormatAiText(cached.Result.Content);
         }
@@ -1076,7 +1359,7 @@ public sealed class AnalystPanelController : IDisposable
 
         _widgets.AiCacheStatusText.text = _aiStage switch
         {
-            AiRequestStage.Streaming => $"<color={_theme.GoodHex}>[{spin}] Streaming {_aiTargetLabel} — {_aiChunks} chunk(s), {_aiChars} chars [{elapsedSec}s]</color>",
+            AiRequestStage.Streaming => $"<color={_theme.GoodHex}>[{spin}] Streaming {_aiTargetLabel} · {_aiChunks} chunk(s), {_aiChars} chars [{elapsedSec}s]</color>",
             AiRequestStage.WaitingForFirstToken => $"<color={_theme.AccentHex}>[{spin}] Waiting for first token from {_aiTargetLabel} [{elapsedSec}s] (loading model / prompt eval...)</color>",
             _ => $"<color={_theme.AccentHex}>[{spin}] {UiKit.Escape(_aiStatusText)} [{elapsedSec}s]</color>"
         };

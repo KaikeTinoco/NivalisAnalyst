@@ -374,7 +374,7 @@ public static class GreenhouseAnalyzer
 
         if (!s.ConditionsSetupUnlocked)
         {
-            rationale = "Conditions setup is locked — level up Farming to adjust temperature, humidity, and brightness.";
+            rationale = "Conditions setup is locked. Level up Farming to adjust temperature, humidity, and brightness.";
             findings.Add(new GreenhouseFinding
             {
                 Severity = FindingSeverity.Info,
@@ -613,7 +613,7 @@ public static class GreenhouseAnalyzer
                 ? "Place a Greenhouse Console first before expanding."
                 : totalMods == 0
                     ? "Place your first farming modules before planning expansion."
-                    : $"{emptyMods}/{totalMods} installed module(s) are currently empty — fill existing capacity before buying more.";
+                    : $"{emptyMods}/{totalMods} installed module(s) are currently empty. Fill existing capacity before buying more.";
 
             findings.Add(new GreenhouseFinding
             {

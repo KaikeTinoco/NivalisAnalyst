@@ -1,6 +1,5 @@
 using TMPro;
 using UnityEngine;
-using UnityEngine.Events;
 using UnityEngine.UI;
 
 namespace NivalisAnalyst.Plugin.UI;
@@ -15,8 +14,9 @@ public sealed class AnalystPanelWidgets
     public Image WindowBg { get; init; } = null!;
     public RectTransform HeaderRect { get; init; } = null!;
     public Image HeaderBg { get; init; } = null!;
-    public Image HeaderAccentLine { get; init; } = null!;
+    public Image HeaderDivider { get; init; } = null!;
     public Image TabBarBg { get; init; } = null!;
+    public Image TabBarDivider { get; init; } = null!;
     public Image ModeSwitchBg { get; init; } = null!;
     public Image AiToolbarBg { get; init; } = null!;
 
@@ -27,10 +27,7 @@ public sealed class AnalystPanelWidgets
     public TextMeshProUGUI VenueSubtitleText { get; init; } = null!;
     public TextMeshProUGUI HintText { get; init; } = null!;
 
-    public KpiCardWidgets Kpi1 { get; init; } = null!;
-    public KpiCardWidgets Kpi2 { get; init; } = null!;
-    public KpiCardWidgets Kpi3 { get; init; } = null!;
-    public KpiCardWidgets Kpi4 { get; init; } = null!;
+    public VerdictBannerWidgets VerdictBanner { get; init; } = null!;
 
     public Button PrevVenueButton { get; init; } = null!;
     public Image PrevVenueBg { get; init; } = null!;
@@ -51,6 +48,9 @@ public sealed class AnalystPanelWidgets
     public Image TabOverviewBg { get; init; } = null!;
     public Image TabReviewsBg { get; init; } = null!;
     public Image TabAiBg { get; init; } = null!;
+    public Image TabOverviewIndicator { get; init; } = null!;
+    public Image TabReviewsIndicator { get; init; } = null!;
+    public Image TabAiIndicator { get; init; } = null!;
 
     public Button ModeVenuesButton { get; init; } = null!;
     public Button ModeGreenhouseButton { get; init; } = null!;
@@ -61,14 +61,10 @@ public sealed class AnalystPanelWidgets
     public GameObject ReviewsView { get; init; } = null!;
     public GameObject AiView { get; init; } = null!;
 
-    public ScrollViewWidgets LeftScroll { get; init; } = null!;
-    public ScrollViewWidgets RightScroll { get; init; } = null!;
+    public ScrollViewWidgets MainScroll { get; init; } = null!;
+    public ScrollViewWidgets SideScroll { get; init; } = null!;
     public ScrollViewWidgets SecondaryScroll { get; init; } = null!;
     public ScrollViewWidgets AiScroll { get; init; } = null!;
-
-    public RectTransform OverviewContent => RightScroll.Content;
-    public RectTransform ReviewsContent => SecondaryScroll.Content;
-    public RectTransform AiContent => AiScroll.Content;
 
     public TextMeshProUGUI AiProviderInfoText { get; init; } = null!;
     public TextMeshProUGUI AiCacheStatusText { get; init; } = null!;
@@ -79,7 +75,6 @@ public sealed class AnalystPanelWidgets
     public Image AiAnalyzeBg { get; init; } = null!;
     public TextMeshProUGUI AiOutputText { get; init; } = null!;
 
-    // Keep references to interactive header rects so header drag ignores clicks on them.
     public RectTransform[] HeaderInteractiveRects { get; init; } = Array.Empty<RectTransform>();
 }
 
@@ -116,125 +111,114 @@ public static class AnalystPanelBuilder
         var backdropGo = UiKit.CreateFlatPanel("Backdrop", canvasGo.transform, theme.BgBackdrop);
         Stretch(backdropGo.GetComponent<RectTransform>(), 0f, 0f, 0f, 0f);
 
-        // Draggable window root with neon 9-slice outline
+        // Native dark rounded window shell with restrained 1.5px hairline border
         var borderGo = UiKit.CreateRoundedPanel("WindowRoot", backdropGo.transform, theme.Border, 10);
         var windowRt = borderGo.GetComponent<RectTransform>();
         windowRt.anchorMin = new Vector2(0.5f, 0.5f);
         windowRt.anchorMax = new Vector2(0.5f, 0.5f);
         windowRt.pivot = new Vector2(0.5f, 0.5f);
-        windowRt.sizeDelta = new Vector2(1240f, 820f);
+        windowRt.sizeDelta = new Vector2(1260f, 830f);
         windowRt.anchoredPosition = Vector2.zero;
 
         var windowGo = UiKit.CreateRoundedPanel("WindowBg", borderGo.transform, theme.BgWindow, 9);
-        Stretch(windowGo.GetComponent<RectTransform>(), 2f, 2f, 2f, 2f);
+        Stretch(windowGo.GetComponent<RectTransform>(), 1.5f, 1.5f, 1.5f, 1.5f);
 
-        // Header bar (draggable area)
-        var headerGo = UiKit.CreateFlatPanel("Header", windowGo.transform, theme.BgHeader);
+        // Header bar (draggable region)
+        var headerGo = UiKit.CreateRoundedPanel("Header", windowGo.transform, theme.BgHeader, 8);
         var headerRt = headerGo.GetComponent<RectTransform>();
-        AnchorTop(headerRt, 0f, 68f, 0f, 0f);
+        AnchorTop(headerRt, 0f, 58f, 0f, 0f);
 
-        var headerAccent = UiKit.CreateFlatPanel("TopAccent", headerGo.transform, theme.Accent).GetComponent<Image>();
-        AnchorTop(headerAccent.rectTransform, 0f, 2.5f, 0f, 0f);
+        var headerDivider = UiKit.CreateFlatPanel("HeaderDivider", headerGo.transform, theme.BorderSubtle).GetComponent<Image>();
+        AnchorBottom(headerDivider.rectTransform, 0f, 1f, 0f, 0f);
 
-        var gripText = UiKit.CreateText("Grip", headerGo.transform, "::", 18f, FontStyles.Bold, theme.TextMuted, titleFont, TextAlignmentOptions.Center);
-        PlaceFixed(gripText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(14f, 0f), new Vector2(22f, 36f));
+        var gripText = UiKit.CreateText("Grip", headerGo.transform, "::", 17f, FontStyles.Bold, theme.TextMuted, titleFont, TextAlignmentOptions.Center);
+        PlaceFixed(gripText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(14f, 0f), new Vector2(20f, 34f));
 
-        var titleText = UiKit.CreateText("Title", headerGo.transform, "NIVALIS ANALYST", 23f, FontStyles.Bold, theme.TextPrimary, titleFont);
+        var titleText = UiKit.CreateText("Title", headerGo.transform, "NIVALIS ANALYST", 21f, FontStyles.Bold, theme.TextPrimary, titleFont);
         titleText.enableWordWrapping = false;
-        PlaceFixed(titleText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(40f, 12f), new Vector2(600f, 30f));
+        PlaceFixed(titleText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(38f, 10f), new Vector2(680f, 26f));
 
-        var subtitleText = UiKit.CreateText("Subtitle", headerGo.transform, "Loading venue diagnostics...", 13f, FontStyles.Normal, theme.TextMuted, bodyFont);
+        var subtitleText = UiKit.CreateText("Subtitle", headerGo.transform, "Loading diagnostics...", 12.5f, FontStyles.Normal, theme.TextMuted, bodyFont);
         subtitleText.enableWordWrapping = false;
-        PlaceFixed(subtitleText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(40f, -15f), new Vector2(720f, 22f));
+        PlaceFixed(subtitleText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(38f, -12f), new Vector2(760f, 18f));
 
         // Segmented mode toggle (Venues | Greenhouse) inside header
-        var modeSwitchGo = UiKit.CreateRoundedPanel("ModeSwitch", headerGo.transform, theme.BgSurface, 7);
+        var modeSwitchGo = UiKit.CreateRoundedPanel("ModeSwitch", headerGo.transform, theme.BgSurface, 6);
         var modeSwitchRt = modeSwitchGo.GetComponent<RectTransform>();
-        PlaceFixed(modeSwitchRt, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-68f, 0f), new Vector2(246f, 38f));
+        PlaceFixed(modeSwitchRt, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-62f, 0f), new Vector2(236f, 34f));
 
-        var (modeVenuesBtn, _, modeVenuesBg) = UiKit.CreateButton("ModeVenues", modeSwitchGo.transform, "Venues", 112f, 30f, theme.AccentDim, theme.TextPrimary, bodyFont, 13.5f, 5);
-        PlaceFixed(modeVenuesBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(4f, 0f), new Vector2(112f, 30f));
+        var (modeVenuesBtn, _, modeVenuesBg) = UiKit.CreateButton("ModeVenues", modeSwitchGo.transform, "Venues", 108f, 26f, theme.AccentDim, theme.TextPrimary, bodyFont, 13f, 4);
+        PlaceFixed(modeVenuesBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(4f, 0f), new Vector2(108f, 26f));
 
-        var (modeGhBtn, _, modeGhBg) = UiKit.CreateButton("ModeGreenhouse", modeSwitchGo.transform, "Greenhouse", 122f, 30f, Color.clear, theme.TextSecondary, bodyFont, 13.5f, 5);
-        PlaceFixed(modeGhBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-4f, 0f), new Vector2(122f, 30f));
+        var (modeGhBtn, _, modeGhBg) = UiKit.CreateButton("ModeGreenhouse", modeSwitchGo.transform, "Greenhouse", 116f, 26f, Color.clear, theme.TextSecondary, bodyFont, 13f, 4);
+        PlaceFixed(modeGhBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-4f, 0f), new Vector2(116f, 26f));
 
-        var (closeBtn, _, closeBg) = UiKit.CreateButton("Close", headerGo.transform, "X", 38f, 36f, theme.BgButtonClose, theme.TextPrimary, bodyFont, 15f, 6);
-        PlaceFixed(closeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-18f, 0f), new Vector2(38f, 36f));
+        var (closeBtn, _, closeBg) = UiKit.CreateButton("Close", headerGo.transform, "X", 34f, 34f, theme.BgButtonClose, theme.TextPrimary, bodyFont, 14f, 5);
+        PlaceFixed(closeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(34f, 34f));
 
-        // KPI Strip (4 visual cards with thin progress bars)
-        var kpiStripGo = new GameObject("KpiStrip");
-        kpiStripGo.transform.SetParent(windowGo.transform, false);
-        AnchorTop(kpiStripGo.AddComponent<RectTransform>(), 76f, 76f, 16f, 16f);
-        var kpiHlg = kpiStripGo.AddComponent<HorizontalLayoutGroup>();
-        kpiHlg.spacing = 12f;
-        kpiHlg.childControlWidth = true;
-        kpiHlg.childControlHeight = true;
-        kpiHlg.childForceExpandWidth = true;
-        kpiHlg.childForceExpandHeight = true;
-
-        var kpi1 = UiKit.CreateKpiCard(kpiStripGo.transform, theme, titleFont, bodyFont, "Health Score");
-        var kpi2 = UiKit.CreateKpiCard(kpiStripGo.transform, theme, titleFont, bodyFont, "Rating");
-        var kpi3 = UiKit.CreateKpiCard(kpiStripGo.transform, theme, titleFont, bodyFont, "Capacity");
-        var kpi4 = UiKit.CreateKpiCard(kpiStripGo.transform, theme, titleFont, bodyFont, "Integration");
+        // Asymmetric Verdict Banner (replaces 4 identical KPI cards)
+        var verdictBanner = UiKit.CreateVerdictBanner(windowGo.transform, theme, titleFont, bodyFont);
+        AnchorTop(verdictBanner.Bg.rectTransform, 58f, 74f, 0f, 0f);
 
         // Tab + Action bar
-        var tabBarGo = UiKit.CreateRoundedPanel("TabBar", windowGo.transform, theme.BgHeader, 7);
-        AnchorTop(tabBarGo.GetComponent<RectTransform>(), 162f, 44f, 16f, 16f);
+        var tabBarGo = UiKit.CreateFlatPanel("TabBar", windowGo.transform, theme.BgHeader);
+        AnchorTop(tabBarGo.GetComponent<RectTransform>(), 132f, 44f, 0f, 0f);
 
-        var (tabOverviewBtn, _, tabOverviewBg) = UiKit.CreateButton("TabOverview", tabBarGo.transform, "Overview", 142f, 32f, theme.AccentDim, theme.TextPrimary, bodyFont, 13.5f, 5);
-        PlaceFixed(tabOverviewBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(8f, 0f), new Vector2(142f, 32f));
+        var tabBarDivider = UiKit.CreateFlatPanel("TabBarDivider", tabBarGo.transform, theme.BorderSubtle).GetComponent<Image>();
+        AnchorBottom(tabBarDivider.rectTransform, 0f, 1f, 0f, 0f);
 
-        var (tabReviewsBtn, tabReviewsLabel, tabReviewsBg) = UiKit.CreateButton("TabReviews", tabBarGo.transform, "Reviews", 168f, 32f, theme.BgButton, theme.TextSecondary, bodyFont, 13.5f, 5);
-        PlaceFixed(tabReviewsBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(158f, 0f), new Vector2(168f, 32f));
+        var (tabOverviewBtn, _, tabOverviewBg) = UiKit.CreateButton("TabOverview", tabBarGo.transform, "Overview", 136f, 30f, theme.AccentDim, theme.TextPrimary, bodyFont, 13f, 4);
+        PlaceFixed(tabOverviewBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(14f, 1f), new Vector2(136f, 30f));
+        var tabOverviewInd = AddTabIndicator(tabOverviewBtn.transform, theme.Accent);
 
-        var (tabAiBtn, _, tabAiBg) = UiKit.CreateButton("TabAi", tabBarGo.transform, "AI Advisor", 142f, 32f, theme.BgButton, theme.TextSecondary, bodyFont, 13.5f, 5);
-        PlaceFixed(tabAiBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(334f, 0f), new Vector2(142f, 32f));
+        var (tabReviewsBtn, tabReviewsLabel, tabReviewsBg) = UiKit.CreateButton("TabReviews", tabBarGo.transform, "Reviews", 164f, 30f, Color.clear, theme.TextSecondary, bodyFont, 13f, 4);
+        PlaceFixed(tabReviewsBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(156f, 1f), new Vector2(164f, 30f));
+        var tabReviewsInd = AddTabIndicator(tabReviewsBtn.transform, theme.Accent);
 
-        var hintText = UiKit.CreateText("Hint", tabBarGo.transform, "F1 / Esc", 11.5f, FontStyles.Italic, theme.TextMuted, bodyFont, TextAlignmentOptions.MidlineRight);
+        var (tabAiBtn, _, tabAiBg) = UiKit.CreateButton("TabAi", tabBarGo.transform, "AI Advisor", 136f, 30f, Color.clear, theme.TextSecondary, bodyFont, 13f, 4);
+        PlaceFixed(tabAiBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(326f, 1f), new Vector2(136f, 30f));
+        var tabAiInd = AddTabIndicator(tabAiBtn.transform, theme.Accent);
+
+        // Right utility controls flush right
+        var (refreshBtn, _, refreshBg) = UiKit.CreateButton("Refresh", tabBarGo.transform, "Refresh", 94f, 28f, theme.AccentDim, theme.TextPrimary, bodyFont, 12.5f, 4);
+        PlaceFixed(refreshBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-14f, 0f), new Vector2(94f, 28f));
+
+        var (nextBtn, _, nextBg) = UiKit.CreateButton("Next", tabBarGo.transform, ">", 30f, 28f, theme.BgButton, theme.TextPrimary, bodyFont, 14f, 4);
+        PlaceFixed(nextBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-114f, 0f), new Vector2(30f, 28f));
+
+        var (prevBtn, _, prevBg) = UiKit.CreateButton("Prev", tabBarGo.transform, "<", 30f, 28f, theme.BgButton, theme.TextPrimary, bodyFont, 14f, 4);
+        PlaceFixed(prevBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-150f, 0f), new Vector2(30f, 28f));
+
+        var (themeBtn, themeLabel, themeBg) = UiKit.CreateButton("Theme", tabBarGo.transform, $"Theme: {theme.Name}", 152f, 28f, theme.BgButton, theme.TextSecondary, bodyFont, 12f, 4);
+        PlaceFixed(themeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-188f, 0f), new Vector2(152f, 28f));
+
+        var hintText = UiKit.CreateText("Hint", tabBarGo.transform, "F1 / Esc  ·  1-3", 11.5f, FontStyles.Normal, theme.TextMuted, bodyFont, TextAlignmentOptions.MidlineRight);
         hintText.enableWordWrapping = false;
-        PlaceFixed(hintText.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-416f, 0f), new Vector2(120f, 24f));
-
-        var (themeBtn, themeLabel, themeBg) = UiKit.CreateButton("Theme", tabBarGo.transform, $"Theme: {theme.Name}", 134f, 30f, theme.BgButton, theme.TextSecondary, bodyFont, 12.5f, 5);
-        PlaceFixed(themeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-274f, 0f), new Vector2(134f, 30f));
-
-        var (prevBtn, _, prevBg) = UiKit.CreateButton("Prev", tabBarGo.transform, "<", 34f, 30f, theme.BgButton, theme.TextPrimary, bodyFont, 16f, 5);
-        PlaceFixed(prevBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-232f, 0f), new Vector2(34f, 30f));
-
-        var (nextBtn, _, nextBg) = UiKit.CreateButton("Next", tabBarGo.transform, ">", 34f, 30f, theme.BgButton, theme.TextPrimary, bodyFont, 16f, 5);
-        PlaceFixed(nextBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-192f, 0f), new Vector2(34f, 30f));
-
-        var (refreshBtn, _, refreshBg) = UiKit.CreateButton("Refresh", tabBarGo.transform, "Refresh", 104f, 30f, theme.AccentDim, theme.TextPrimary, bodyFont, 13f, 5);
-        PlaceFixed(refreshBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-80f, 0f), new Vector2(104f, 30f));
-        // Re-align Refresh flush-right with 8px pad and shift others cleanly.
-        PlaceFixed(refreshBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(96f, 30f));
-        PlaceFixed(nextBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-112f, 0f), new Vector2(34f, 30f));
-        PlaceFixed(prevBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-152f, 0f), new Vector2(34f, 30f));
-        PlaceFixed(themeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-194f, 0f), new Vector2(138f, 30f));
-        PlaceFixed(hintText.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-344f, 0f), new Vector2(140f, 24f));
+        PlaceFixed(hintText.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-352f, 0f), new Vector2(160f, 22f));
 
         // Body area
         var bodyGo = new GameObject("Body");
         bodyGo.transform.SetParent(windowGo.transform, false);
-        Stretch(bodyGo.AddComponent<RectTransform>(), 16f, 16f, 216f, 16f);
+        Stretch(bodyGo.AddComponent<RectTransform>(), 14f, 14f, 186f, 14f);
 
-        // === Overview (2-column dashboard) ===
+        // === Overview (63% Main Left: Findings & Tables | 37% Telemetry Right: Pillars & Env) ===
         var overviewView = new GameObject("OverviewView");
         overviewView.transform.SetParent(bodyGo.transform, false);
         Stretch(overviewView.AddComponent<RectTransform>(), 0f, 0f, 0f, 0f);
 
-        var leftScroll = UiKit.CreateScrollViewWithBar("OverviewLeftScroll", overviewView.transform, theme, spacing: 6);
-        var leftRt = leftScroll.Root.GetComponent<RectTransform>();
-        leftRt.anchorMin = new Vector2(0f, 0f);
-        leftRt.anchorMax = new Vector2(0.38f, 1f);
-        leftRt.offsetMin = Vector2.zero;
-        leftRt.offsetMax = new Vector2(-6f, 0f);
+        var mainScroll = UiKit.CreateScrollViewWithBar("OverviewMainScroll", overviewView.transform, theme, spacing: 2, horizontalPad: 12);
+        var mainRt = mainScroll.Root.GetComponent<RectTransform>();
+        mainRt.anchorMin = new Vector2(0f, 0f);
+        mainRt.anchorMax = new Vector2(0.63f, 1f);
+        mainRt.offsetMin = Vector2.zero;
+        mainRt.offsetMax = new Vector2(-6f, 0f);
 
-        var rightScroll = UiKit.CreateScrollViewWithBar("OverviewRightScroll", overviewView.transform, theme, spacing: 8);
-        var rightRt = rightScroll.Root.GetComponent<RectTransform>();
-        rightRt.anchorMin = new Vector2(0.38f, 0f);
-        rightRt.anchorMax = new Vector2(1f, 1f);
-        rightRt.offsetMin = new Vector2(6f, 0f);
-        rightRt.offsetMax = Vector2.zero;
+        var sideScroll = UiKit.CreateScrollViewWithBar("OverviewSideScroll", overviewView.transform, theme, spacing: 2, horizontalPad: 10);
+        var sideRt = sideScroll.Root.GetComponent<RectTransform>();
+        sideRt.anchorMin = new Vector2(0.63f, 0f);
+        sideRt.anchorMax = new Vector2(1f, 1f);
+        sideRt.offsetMin = new Vector2(6f, 0f);
+        sideRt.offsetMax = Vector2.zero;
 
         // === Secondary Tab (Reviews / Modules & Crops) ===
         var reviewsView = new GameObject("SecondaryView");
@@ -242,7 +226,7 @@ public static class AnalystPanelBuilder
         Stretch(reviewsView.AddComponent<RectTransform>(), 0f, 0f, 0f, 0f);
         reviewsView.SetActive(false);
 
-        var secondaryScroll = UiKit.CreateScrollViewWithBar("SecondaryScroll", reviewsView.transform, theme, spacing: 8);
+        var secondaryScroll = UiKit.CreateScrollViewWithBar("SecondaryScroll", reviewsView.transform, theme, spacing: 2, horizontalPad: 14);
         Stretch(secondaryScroll.Root.GetComponent<RectTransform>(), 0f, 0f, 0f, 0f);
 
         // === AI Advisor Tab ===
@@ -251,29 +235,28 @@ public static class AnalystPanelBuilder
         Stretch(aiView.AddComponent<RectTransform>(), 0f, 0f, 0f, 0f);
         aiView.SetActive(false);
 
-        var aiToolbarGo = UiKit.CreateRoundedPanel("AiToolbar", aiView.transform, theme.BgCard, 8);
-        AnchorTop(aiToolbarGo.GetComponent<RectTransform>(), 0f, 68f, 0f, 0f);
+        var aiToolbarGo = UiKit.CreateRoundedPanel("AiToolbar", aiView.transform, theme.BgCard, 7);
+        AnchorTop(aiToolbarGo.GetComponent<RectTransform>(), 0f, 66f, 0f, 0f);
 
-        var aiInfoText = UiKit.CreateText("AiProviderInfo", aiToolbarGo.transform, "Provider: Ollama | Model: qwen2.5:7b | keep_alive=0", 14.5f, FontStyles.Bold, theme.Accent, titleFont);
+        var aiInfoText = UiKit.CreateText("AiProviderInfo", aiToolbarGo.transform, "Provider: Ollama  ·  Model: qwen2.5:7b  ·  keep_alive=0", 14f, FontStyles.Bold, theme.Accent, titleFont);
         aiInfoText.enableWordWrapping = false;
-        PlaceFixed(aiInfoText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 12f), new Vector2(780f, 24f));
+        PlaceFixed(aiInfoText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, 11f), new Vector2(820f, 22f));
 
-        var aiCacheText = UiKit.CreateText("AiCacheStatus", aiToolbarGo.transform, "Not analyzed yet — click 'Analyze with AI' when ready.", 12.5f, FontStyles.Normal, theme.TextSecondary, bodyFont);
+        var aiCacheText = UiKit.CreateText("AiCacheStatus", aiToolbarGo.transform, "Not analyzed yet. Click 'Analyze with AI' when ready.", 12.5f, FontStyles.Normal, theme.TextSecondary, bodyFont);
         aiCacheText.enableWordWrapping = false;
-        PlaceFixed(aiCacheText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, -14f), new Vector2(780f, 22f));
+        PlaceFixed(aiCacheText.rectTransform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(18f, -13f), new Vector2(820f, 20f));
 
-        var (cycleBtn, _, cycleBg) = UiKit.CreateButton("CycleProvider", aiToolbarGo.transform, "Switch Provider", 156f, 38f, theme.BgButton, theme.TextPrimary, bodyFont, 13.5f, 6);
-        PlaceFixed(cycleBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-188f, 0f), new Vector2(156f, 38f));
+        var (cycleBtn, _, cycleBg) = UiKit.CreateButton("CycleProvider", aiToolbarGo.transform, "Switch Provider", 150f, 36f, theme.BgButton, theme.TextPrimary, bodyFont, 13f, 5);
+        PlaceFixed(cycleBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-184f, 0f), new Vector2(150f, 36f));
 
-        var (analyzeBtn, analyzeLabel, analyzeBg) = UiKit.CreateButton("AnalyzeAi", aiToolbarGo.transform, "Analyze with AI", 164f, 38f, theme.AccentDim, theme.TextPrimary, bodyFont, 14f, 6);
-        PlaceFixed(analyzeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(164f, 38f));
+        var (analyzeBtn, analyzeLabel, analyzeBg) = UiKit.CreateButton("AnalyzeAi", aiToolbarGo.transform, "Analyze with AI", 160f, 36f, theme.AccentDim, theme.TextPrimary, bodyFont, 13.5f, 5);
+        PlaceFixed(analyzeBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-16f, 0f), new Vector2(160f, 36f));
 
-        var aiScroll = UiKit.CreateScrollViewWithBar("AiScroll", aiView.transform, theme, spacing: 6);
-        Stretch(aiScroll.Root.GetComponent<RectTransform>(), 0f, 0f, 78f, 0f);
+        var aiScroll = UiKit.CreateScrollViewWithBar("AiScroll", aiView.transform, theme, spacing: 6, horizontalPad: 16);
+        Stretch(aiScroll.Root.GetComponent<RectTransform>(), 0f, 0f, 76f, 0f);
 
-        var aiOutputText = UiKit.CreateText("AiOutputText", aiScroll.Content, "", 14.5f, FontStyles.Normal, theme.TextPrimary, bodyFont, TextAlignmentOptions.TopLeft);
+        var aiOutputText = UiKit.CreateText("AiOutputText", aiScroll.Content, "", 14f, FontStyles.Normal, theme.TextPrimary, bodyFont, TextAlignmentOptions.TopLeft);
         aiOutputText.enableWordWrapping = true;
-        aiOutputText.raycastTarget = false;
 
         canvasGo.SetActive(false);
 
@@ -287,8 +270,9 @@ public static class AnalystPanelBuilder
             WindowBg = windowGo.GetComponent<Image>(),
             HeaderRect = headerRt,
             HeaderBg = headerGo.GetComponent<Image>(),
-            HeaderAccentLine = headerAccent,
+            HeaderDivider = headerDivider,
             TabBarBg = tabBarGo.GetComponent<Image>(),
+            TabBarDivider = tabBarDivider,
             ModeSwitchBg = modeSwitchGo.GetComponent<Image>(),
             AiToolbarBg = aiToolbarGo.GetComponent<Image>(),
             TitleFont = titleFont,
@@ -296,10 +280,7 @@ public static class AnalystPanelBuilder
             VenueTitleText = titleText,
             VenueSubtitleText = subtitleText,
             HintText = hintText,
-            Kpi1 = kpi1,
-            Kpi2 = kpi2,
-            Kpi3 = kpi3,
-            Kpi4 = kpi4,
+            VerdictBanner = verdictBanner,
             PrevVenueButton = prevBtn,
             PrevVenueBg = prevBg,
             NextVenueButton = nextBtn,
@@ -318,6 +299,9 @@ public static class AnalystPanelBuilder
             TabOverviewBg = tabOverviewBg,
             TabReviewsBg = tabReviewsBg,
             TabAiBg = tabAiBg,
+            TabOverviewIndicator = tabOverviewInd,
+            TabReviewsIndicator = tabReviewsInd,
+            TabAiIndicator = tabAiInd,
             ModeVenuesButton = modeVenuesBtn,
             ModeGreenhouseButton = modeGhBtn,
             ModeVenuesBg = modeVenuesBg,
@@ -325,8 +309,8 @@ public static class AnalystPanelBuilder
             OverviewView = overviewView,
             ReviewsView = reviewsView,
             AiView = aiView,
-            LeftScroll = leftScroll,
-            RightScroll = rightScroll,
+            MainScroll = mainScroll,
+            SideScroll = sideScroll,
             SecondaryScroll = secondaryScroll,
             AiScroll = aiScroll,
             AiProviderInfoText = aiInfoText,
@@ -347,11 +331,12 @@ public static class AnalystPanelBuilder
         Color modeAccentDim = greenhouseMode ? theme.GreenhouseAccentDim : theme.AccentDim;
 
         w.BackdropBg.color = theme.BgBackdrop;
-        w.WindowBorder.color = greenhouseMode ? theme.GreenhouseAccent : theme.Border;
+        w.WindowBorder.color = theme.Border;
         w.WindowBg.color = theme.BgWindow;
         w.HeaderBg.color = theme.BgHeader;
-        w.HeaderAccentLine.color = modeAccent;
+        w.HeaderDivider.color = theme.BorderSubtle;
         w.TabBarBg.color = theme.BgHeader;
+        w.TabBarDivider.color = theme.BorderSubtle;
         w.ModeSwitchBg.color = theme.BgSurface;
         w.AiToolbarBg.color = theme.BgCard;
 
@@ -373,15 +358,31 @@ public static class AnalystPanelBuilder
         w.ModeVenuesBg.color = greenhouseMode ? Color.clear : theme.AccentDim;
         w.ModeGreenhouseBg.color = greenhouseMode ? theme.GreenhouseAccentDim : Color.clear;
 
-        w.TabOverviewBg.color = activeTab == 0 ? modeAccentDim : theme.BgButton;
-        w.TabReviewsBg.color = activeTab == 1 ? modeAccentDim : theme.BgButton;
-        w.TabAiBg.color = activeTab == 2 ? modeAccentDim : theme.BgButton;
+        w.TabOverviewBg.color = activeTab == 0 ? modeAccentDim : Color.clear;
+        w.TabReviewsBg.color = activeTab == 1 ? modeAccentDim : Color.clear;
+        w.TabAiBg.color = activeTab == 2 ? modeAccentDim : Color.clear;
+
+        w.TabOverviewIndicator.color = activeTab == 0 ? modeAccent : Color.clear;
+        w.TabReviewsIndicator.color = activeTab == 1 ? modeAccent : Color.clear;
+        w.TabAiIndicator.color = activeTab == 2 ? modeAccent : Color.clear;
+
         w.TabReviewsLabel.text = greenhouseMode ? "Modules & Crops" : "Reviews";
 
-        ApplyScrollTheme(w.LeftScroll, theme);
-        ApplyScrollTheme(w.RightScroll, theme);
+        ApplyScrollTheme(w.MainScroll, theme);
+        ApplyScrollTheme(w.SideScroll, theme);
         ApplyScrollTheme(w.SecondaryScroll, theme);
         ApplyScrollTheme(w.AiScroll, theme);
+    }
+
+    private static Image AddTabIndicator(Transform tabTransform, Color color)
+    {
+        var line = UiKit.CreateFlatPanel("ActiveIndicator", tabTransform, color).GetComponent<Image>();
+        var rt = line.rectTransform;
+        rt.anchorMin = new Vector2(0.12f, 0f);
+        rt.anchorMax = new Vector2(0.88f, 0f);
+        rt.offsetMin = new Vector2(0f, -2f);
+        rt.offsetMax = new Vector2(0f, 0f);
+        return line;
     }
 
     private static void ApplyScrollTheme(ScrollViewWidgets sw, AnalystTheme theme)
@@ -398,6 +399,15 @@ public static class AnalystPanelBuilder
         rt.pivot = new Vector2(0.5f, 1f);
         rt.offsetMin = new Vector2(left, -(topOffset + height));
         rt.offsetMax = new Vector2(-right, -topOffset);
+    }
+
+    private static void AnchorBottom(RectTransform rt, float bottomOffset, float height, float left, float right)
+    {
+        rt.anchorMin = new Vector2(0f, 0f);
+        rt.anchorMax = new Vector2(1f, 0f);
+        rt.pivot = new Vector2(0.5f, 0f);
+        rt.offsetMin = new Vector2(left, bottomOffset);
+        rt.offsetMax = new Vector2(-right, bottomOffset + height);
     }
 
     private static void PlaceFixed(RectTransform rt, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size)

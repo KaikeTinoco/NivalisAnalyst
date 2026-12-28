@@ -121,9 +121,9 @@ public sealed class GreenhouseDataCollector
                 ConditionsSetupUnlocked = condUnlocked,
                 UpgradesUnlocked = upgradesUnlocked,
                 HasConsole = Safe(() => rt.HasConsole, true),
-                Temperature = Safe(() => rt.Temperature, 0f),
-                Humidity = Safe(() => rt.Humidity, 0f),
-                Brightness = Safe(() => rt.Brightness, 0f),
+                Temperature = NormalizeEnvMetric(Safe(() => rt.Temperature, 0f)),
+                Humidity = NormalizeEnvMetric(Safe(() => rt.Humidity, 0f)),
+                Brightness = NormalizeEnvMetric(Safe(() => rt.Brightness, 0f)),
                 CompostingMachinesCount = rt.compostingMachines != null ? rt.compostingMachines.Count : 0,
                 HasCompost = rt.hasCompost,
                 CompostSpeedBonus = Safe(() => rt.CalculateCompostSpeedBonus(), 0f),
@@ -160,6 +160,9 @@ public sealed class GreenhouseDataCollector
             return null;
         }
     }
+
+    private static float NormalizeEnvMetric(float raw)
+        => raw > 0f && raw <= 1.01f ? raw * 100f : raw;
 
     private static int ResolveFarmingLevel(GreenhouseManager gm)
     {

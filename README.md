@@ -31,12 +31,13 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
   - Tells you **how and when to expand**: `OptimizeFirst`, `ExpandStorage`, `AddModules (X -> Y)`, or `AcquireNewGreenhouse`.
   - Injects a **GH Helper** button into `GreenhouseConsoleUI` and supports both offline diagnostics and on-demand AI advice.
 
-- **Nivalis Native Dashboard (`F7` / `VenueWindow` & `GreenhouseConsoleUI` Buttons):**
-  - Procedural **9-slice rounded panels**, native game fonts (`TitleFont` + `BodyFont`), **visible draggable rounded scrollbars**, and a **draggable window header** (position saved automatically).
-  - **4 live KPI cards** across the top with thin progress bars (`Health`, `Rating`/`Modules`, `Capacity`/`Expansion`, `Price Advisor`/`Venue Crops`).
-  - **2-column Overview**: real progress bars for every pillar + visual `Cleanliness`/`Comfort`/`Temp`/`Humidity`/`Brightness` meters on the left; color-striped finding cards, menu pricing, and planting recommendations on the right.
-  - Structured cards for **Reviews**, **Installed Modules** (with growth progress bars & automation pills), **Venue Crop Demand**, and **Upgrades**.
-  - **4 switchable themes** (`Cyan`, `Amber`, `Emerald`, `Magenta`), **AI Advisor** tab with live streaming progress, and optional `PauseWhileOpen`.
+- **Nivalis Dark Window Dashboard (`F7` / `VenueWindow` & `GreenhouseConsoleUI` Buttons):**
+  - Native-feeling **dark rounded window** (`1px` hairline dividers, no cluttered nested boxes), game fonts (`TitleFont` + `BodyFont`), **visible draggable scrollbars**, direct **mouse-wheel scrolling**, and a **draggable window header** (position saved automatically).
+  - **Asymmetric Verdict Banner**: large health score + human-readable operational verdict paired with 3 inline metrics (`Rating`/`Modules`, `Price Advisor`/`Expansion`, `Capacity`/`Venue Crops`).
+  - **2-column Overview (63% Main / 37% Telemetry)**: prioritized findings queue + aligned **Menu & Pricing** / **What to Plant** tables on the left; pillar progress bars + `Cleanliness`/`Comfort`/`Temp`/`Humidity`/`Brightness` meters on the right.
+  - Structured views for **Reviews**, **Installed Modules** (with growth progress bars & automation flags), **Venue Crop Demand**, and **Upgrades**.
+  - **7 WCAG-AA dark themes** (`Obsidian`, `Amber`, `Cyan`, `Emerald`, `Crimson`, `Violet`, `Mono`), **AI Advisor** tab with live streaming progress, and optional `PauseWhileOpen`.
+  - Keyboard shortcuts while open: `1`/`2`/`3` (tabs), `[`/`]` (switch venue/greenhouse), `Up`/`Down`/`PgUp`/`PgDn` (scroll), `Esc` (close).
   - Remembers your last **mode**, **tab**, **venue/greenhouse**, **scroll positions**, **theme**, and **window position** across closes and restarts (`com.kaikdev.nivalis.analyst.ui-state.json`).
 
 - **VRAM-Friendly & Secret-Safe AI Client:**
