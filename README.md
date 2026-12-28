@@ -6,6 +6,25 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
 
 ---
 
+## Screenshots
+
+### Venue Overview
+![Venue Overview](docs/screenshots/venue-overview.jpg)
+
+### Venue Reviews
+![Venue Reviews](docs/screenshots/venue-reviews.jpg)
+
+### Greenhouse Overview
+![Greenhouse Overview](docs/screenshots/greenhouse-overview.jpg)
+
+### Greenhouse Crop Demand & Modules
+![Greenhouse Crop Demand & Modules](docs/screenshots/greenhouse-crops-modules.jpg)
+
+### Greenhouse Modules & Upgrades
+![Greenhouse Modules & Upgrades](docs/screenshots/greenhouse-modules-upgrades.jpg)
+
+---
+
 ## Features
 
 - **Hybrid Architecture (Works 100% Offline):**
