@@ -8,6 +8,7 @@ public sealed class AnalystConfig
 {
     public ConfigEntry<Key> ToggleKey { get; }
     public ConfigEntry<bool> InjectVenueButton { get; }
+    public ConfigEntry<bool> PauseWhileOpen { get; }
     public ConfigEntry<string> ReportLanguage { get; }
     public ConfigEntry<int> MaxReviewsInPrompt { get; }
     public ConfigEntry<bool> DebugLog { get; }
@@ -38,6 +39,12 @@ public sealed class AnalystConfig
             "InjectVenueButton",
             true,
             "Inject an 'AI Analyst' button into the in-game VenueWindow header.");
+
+        PauseWhileOpen = config.Bind(
+            "General",
+            "PauseWhileOpen",
+            false,
+            "Pause in-game time while the NivalisAnalyst dashboard is open.");
 
         ReportLanguage = config.Bind(
             "General",

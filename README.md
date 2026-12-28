@@ -31,12 +31,13 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
   - Tells you **how and when to expand**: `OptimizeFirst`, `ExpandStorage`, `AddModules (X -> Y)`, or `AcquireNewGreenhouse`.
   - Injects a **GH Helper** button into `GreenhouseConsoleUI` and supports both offline diagnostics and on-demand AI advice.
 
-- **Native uGUI Panel (`F7` + `VenueWindow` Button):**
-  - **Overview** tab: venue switcher (`<` / `>`), overall health score, 7 pillar scores, capacity assessment, prioritized findings, and menu snapshot.
-  - **Reviews** tab: quantitative root-cause counts + scrollable recent reviews with issue tags.
-  - **AI Advisor** tab: quick provider switcher, **Analyze with AI** / **Cancel**, **live streaming progress** (spinner, stage, elapsed seconds, chunk/char counters, and streamed tokens), cache freshness badge (`Up to date` / `Outdated`), and scrollable report.
-  - Remembers your last **mode**, **tab**, **venue/greenhouse**, and **scroll positions** across closes and game restarts (`com.kaikdev.nivalis.analyst.ui-state.json`).
-  - Injects an **AI Analyst** button into the in-game `VenueWindow` header to open focused on the active venue.
+- **Nivalis Native Dashboard (`F7` / `VenueWindow` & `GreenhouseConsoleUI` Buttons):**
+  - Procedural **9-slice rounded panels**, native game fonts (`TitleFont` + `BodyFont`), **visible draggable rounded scrollbars**, and a **draggable window header** (position saved automatically).
+  - **4 live KPI cards** across the top with thin progress bars (`Health`, `Rating`/`Modules`, `Capacity`/`Expansion`, `Price Advisor`/`Venue Crops`).
+  - **2-column Overview**: real progress bars for every pillar + visual `Cleanliness`/`Comfort`/`Temp`/`Humidity`/`Brightness` meters on the left; color-striped finding cards, menu pricing, and planting recommendations on the right.
+  - Structured cards for **Reviews**, **Installed Modules** (with growth progress bars & automation pills), **Venue Crop Demand**, and **Upgrades**.
+  - **4 switchable themes** (`Cyan`, `Amber`, `Emerald`, `Magenta`), **AI Advisor** tab with live streaming progress, and optional `PauseWhileOpen`.
+  - Remembers your last **mode**, **tab**, **venue/greenhouse**, **scroll positions**, **theme**, and **window position** across closes and restarts (`com.kaikdev.nivalis.analyst.ui-state.json`).
 
 - **VRAM-Friendly & Secret-Safe AI Client:**
   - Local **Ollama** preset uses `/api/chat` with `keep_alive: 0` by default so models unload from VRAM right after replying.
@@ -83,7 +84,8 @@ Also editable in-game via **NivalisModDeck**.
 | Section | Key | Default | Description |
 |---|---|---|---|
 | `General` | `ToggleKey` | `F7` | Hotkey to open/close the panel |
-| `General` | `InjectVenueButton` | `true` | Adds an `AI Analyst` button to `VenueWindow` |
+| `General` | `InjectVenueButton` | `true` | Adds an `AI Analyst` button to `VenueWindow` & `GH Helper` to `GreenhouseConsoleUI` |
+| `General` | `PauseWhileOpen` | `false` | Pause in-game time while the dashboard is open |
 | `General` | `ReportLanguage` | `pt-BR` | Output language for AI reports (`pt-BR`, `en-US`, etc.) |
 | `General` | `MaxReviewsInPrompt` | `25` | Max reviews sent to AI (prioritizes negative/neutral) |
 | `AI` | `ProviderPreset` | `Ollama` | `Ollama`, `Gemini`, `OpenRouter`, `OpenAI`, or `Custom` |

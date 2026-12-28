@@ -35,13 +35,22 @@ public sealed class AnalystPanelController : IDisposable
     private readonly Transform _uiRoot;
     private AnalystPanelWidgets? _widgets;
 
+    private AnalystTheme _theme = AnalystTheme.Cyan;
     private bool _greenhouseMode;
     private string _lastVenueName = "";
     private string _lastGreenhouseName = "";
     private float _pendingOverviewScroll = 1f;
     private float _pendingReviewsScroll = 1f;
     private float _pendingAiScroll = 1f;
+    private float _panelOffsetX;
+    private float _panelOffsetY;
     private bool _restoreScrollOnNextOpen;
+
+    private bool _isDragging;
+    private Vector2 _dragStartMouse;
+    private Vector2 _dragStartOffset;
+
+    private Nivalis.OverrideableBool.OverrideLock? _pauseLock;
 
     private List<Venue> _venues = new();
     private List<Greenhouse> _greenhouses = new();
@@ -51,6 +60,8 @@ public sealed class AnalystPanelController : IDisposable
     private DiagnosticsReport? _currentReport;
     private GreenhouseSnapshot? _currentGhSnapshot;
     private GreenhouseDiagnosticsReport? _currentGhReport;
+
+    private string _lastRenderedKey = "";
     private int _activeTab; // 0=Overview, 1=Reviews/Modules, 2=AI
     private bool _isOpen;
     private bool _cursorWasVisible;
@@ -92,6 +103,7 @@ public sealed class AnalystPanelController : IDisposable
         _uiStateStore = new UiStateStore(uiStateFilePath);
 
         var saved = _uiStateStore.Load();
+        _theme = AnalystTheme.FromName(saved.ThemeName);
         _greenhouseMode = saved.GreenhouseMode;
         _activeTab = saved.ActiveTab;
         _lastVenueName = saved.LastVenueName;
@@ -99,6 +111,8 @@ public sealed class AnalystPanelController : IDisposable
         _pendingOverviewScroll = saved.OverviewScroll;
         _pendingReviewsScroll = saved.ReviewsScroll;
         _pendingAiScroll = saved.AiScroll;
+        _panelOffsetX = saved.PanelOffsetX;
+        _panelOffsetY = saved.PanelOffsetY;
         _restoreScrollOnNextOpen = true;
 
         Instance = this;
@@ -108,6 +122,7 @@ public sealed class AnalystPanelController : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        ReleasePauseLock();
         _aiCts?.Cancel();
         _aiCts?.Dispose();
         _aiClient.Dispose();
@@ -118,10 +133,13 @@ public sealed class AnalystPanelController : IDisposable
     {
         if (_widgets != null) return;
 
-        _widgets = AnalystPanelBuilder.Build(_uiRoot);
+        _widgets = AnalystPanelBuilder.Build(_uiRoot, _theme);
+        _widgets.WindowRoot.anchoredPosition = new Vector2(_panelOffsetX, _panelOffsetY);
+
         AnalystPanelBuilder.BindClick(_widgets.PrevVenueButton, () => SwitchEntity(-1));
         AnalystPanelBuilder.BindClick(_widgets.NextVenueButton, () => SwitchEntity(1));
-        AnalystPanelBuilder.BindClick(_widgets.RefreshButton, () => RefreshCurrent(manual: true));
+        AnalystPanelBuilder.BindClick(_widgets.RefreshButton, () => RefreshCurrent(manual: true, forceRebuild: true));
+        AnalystPanelBuilder.BindClick(_widgets.ThemeButton, CycleTheme);
         AnalystPanelBuilder.BindClick(_widgets.CloseButton, Close);
         AnalystPanelBuilder.BindClick(_widgets.TabOverviewButton, () => SelectTab(0));
         AnalystPanelBuilder.BindClick(_widgets.TabReviewsButton, () => SelectTab(1));
@@ -130,45 +148,25 @@ public sealed class AnalystPanelController : IDisposable
         AnalystPanelBuilder.BindClick(_widgets.ModeGreenhouseButton, () => SwitchMode(greenhouseMode: true));
         AnalystPanelBuilder.BindClick(_widgets.AiCycleProviderButton, CycleAiProvider);
         AnalystPanelBuilder.BindClick(_widgets.AiAnalyzeButton, OnAiButtonClicked);
-        _widgets.HintText.text = $"{_config.ToggleKey.Value} / Esc to close";
-        UpdateModeChrome();
-        ApplyActiveTabVisuals();
+        _widgets.HintText.text = $"{_config.ToggleKey.Value} / Esc";
+        AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
         UpdateAiHeader();
     }
 
     public void Tick()
     {
-        // Drain results posted from async AI worker tasks.
         while (_mainThreadQueue.TryDequeue(out var action))
         {
-            if (_isOpen)
-        {
-            // Keep cursor usable while modal panel is open in case game controllers re-lock it.
-            if (!Cursor.visible) Cursor.visible = true;
-            if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
-
-            if (Time.unscaledTime >= _nextAutoRefreshTime)
-            {
-                _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
-                RefreshCurrent(manual: false);
-            }
-        }
-
-        try
-            {
-                action();
-            }
-            catch (Exception ex)
-            {
-                _log.LogError($"Main-thread UI callback failed: {ex.Message}");
-            }
+            try { action(); }
+            catch (Exception ex) { _log.LogError($"Main-thread UI callback failed: {ex.Message}"); }
         }
 
         if (_isOpen)
         {
-            // Keep cursor usable while modal panel is open in case game controllers re-lock it.
             if (!Cursor.visible) Cursor.visible = true;
             if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
+
+            HandleWindowDrag();
 
             if (_aiBusy && Time.unscaledTime >= _nextAiUiTick)
             {
@@ -179,7 +177,7 @@ public sealed class AnalystPanelController : IDisposable
             if (Time.unscaledTime >= _nextAutoRefreshTime)
             {
                 _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
-                RefreshCurrent(manual: false);
+                RefreshCurrent(manual: false, forceRebuild: false);
             }
         }
 
@@ -209,12 +207,65 @@ public sealed class AnalystPanelController : IDisposable
         }
     }
 
+    private void HandleWindowDrag()
+    {
+        if (_widgets == null) return;
+
+        try
+        {
+            var mouse = Mouse.current;
+            if (mouse == null) return;
+
+            Vector2 mousePos = mouse.position.ReadValue();
+
+            if (mouse.leftButton.wasPressedThisFrame)
+            {
+                if (RectTransformUtility.RectangleContainsScreenPoint(_widgets.HeaderRect, mousePos, null))
+                {
+                    bool overButton = false;
+                    foreach (var br in _widgets.HeaderInteractiveRects)
+                    {
+                        if (br != null && RectTransformUtility.RectangleContainsScreenPoint(br, mousePos, null))
+                        {
+                            overButton = true;
+                            break;
+                        }
+                    }
+
+                    if (!overButton)
+                    {
+                        _isDragging = true;
+                        _dragStartMouse = mousePos;
+                        _dragStartOffset = _widgets.WindowRoot.anchoredPosition;
+                    }
+                }
+            }
+            else if (_isDragging && mouse.leftButton.isPressed)
+            {
+                float scale = _widgets.Canvas.scaleFactor > 0.01f ? _widgets.Canvas.scaleFactor : 1f;
+                Vector2 delta = (mousePos - _dragStartMouse) / scale;
+                float clampedX = Mathf.Clamp(_dragStartOffset.x + delta.x, -700f, 700f);
+                float clampedY = Mathf.Clamp(_dragStartOffset.y + delta.y, -420f, 420f);
+                _widgets.WindowRoot.anchoredPosition = new Vector2(clampedX, clampedY);
+                _panelOffsetX = clampedX;
+                _panelOffsetY = clampedY;
+            }
+            else if (_isDragging && mouse.leftButton.wasReleasedThisFrame)
+            {
+                _isDragging = false;
+                PersistUiState();
+            }
+        }
+        catch
+        {
+            _isDragging = false;
+        }
+    }
+
     public void OpenRemembered()
     {
-        if (_greenhouseMode)
-            OpenForGreenhouse(null);
-        else
-            OpenForVenue(null);
+        if (_greenhouseMode) OpenForGreenhouse(null);
+        else OpenForVenue(null);
     }
 
     public void OpenForVenue(Venue? preferredVenue)
@@ -223,9 +274,9 @@ public sealed class AnalystPanelController : IDisposable
         if (_widgets == null) return;
 
         _greenhouseMode = false;
-        UpdateModeChrome();
+        AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
         ApplyActiveTabVisuals();
-        EnsureOpenCursor();
+        EnsureOpenCursorAndPause();
 
         _venues = _collector.GetPlayerVenues();
         var targetVenue = preferredVenue ?? FindVenueByName(_lastVenueName) ?? VenueWindowPatch.LastSelectedVenue;
@@ -239,8 +290,8 @@ public sealed class AnalystPanelController : IDisposable
 
         _widgets.RootCanvas.SetActive(true);
         _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
-        _log.LogInfo($"Panel opened [Venues, tab={_activeTab}] (preferred={(preferredVenue != null ? preferredVenue.EntryName : "remembered")}, venues={_venues.Count}).");
-        RefreshCurrentVenue(manual: true);
+        _log.LogInfo($"Panel opened [Venues, tab={_activeTab}, theme={_theme.Name}] (preferred={(preferredVenue != null ? preferredVenue.EntryName : "remembered")}, venues={_venues.Count}).");
+        RefreshCurrentVenue(manual: true, forceRebuild: true);
         RestorePendingScrollsIfNeeded();
         PersistUiState();
     }
@@ -251,9 +302,9 @@ public sealed class AnalystPanelController : IDisposable
         if (_widgets == null) return;
 
         _greenhouseMode = true;
-        UpdateModeChrome();
+        AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
         ApplyActiveTabVisuals();
-        EnsureOpenCursor();
+        EnsureOpenCursorAndPause();
 
         _greenhouses = _ghCollector.GetPlayerGreenhouses();
         var targetGh = preferredGreenhouse ?? FindGreenhouseByName(_lastGreenhouseName) ?? GreenhouseConsolePatch.LastSelectedGreenhouse;
@@ -267,10 +318,494 @@ public sealed class AnalystPanelController : IDisposable
 
         _widgets.RootCanvas.SetActive(true);
         _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
-        _log.LogInfo($"Panel opened [Greenhouse, tab={_activeTab}] (greenhouses={_greenhouses.Count}).");
-        RefreshCurrentGreenhouse(manual: true);
+        _log.LogInfo($"Panel opened [Greenhouse, tab={_activeTab}, theme={_theme.Name}] (greenhouses={_greenhouses.Count}).");
+        RefreshCurrentGreenhouse(manual: true, forceRebuild: true);
         RestorePendingScrollsIfNeeded();
         PersistUiState();
+    }
+
+    private void EnsureOpenCursorAndPause()
+    {
+        if (_isOpen) return;
+        _cursorWasVisible = Cursor.visible;
+        _previousLockState = Cursor.lockState;
+        Cursor.visible = true;
+        Cursor.lockState = CursorLockMode.None;
+        _isOpen = true;
+
+        if (_config.PauseWhileOpen.Value && _pauseLock == null)
+        {
+            try
+            {
+                _pauseLock = TimeOfDayManager.Pause(new Il2CppSystem.Object());
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"Could not pause game time while panel is open: {ex.Message}");
+            }
+        }
+    }
+
+    private void ReleasePauseLock()
+    {
+        if (_pauseLock == null) return;
+        try { _pauseLock.Release(); }
+        catch { }
+        _pauseLock = null;
+    }
+
+    public void Close()
+    {
+        if (!_isOpen) return;
+        _isDragging = false;
+        PersistUiState();
+        _restoreScrollOnNextOpen = true;
+        _isOpen = false;
+        _widgets?.RootCanvas.SetActive(false);
+        Cursor.visible = _cursorWasVisible;
+        Cursor.lockState = _previousLockState;
+        ReleasePauseLock();
+        _log.LogInfo("Panel closed.");
+    }
+
+    private void CycleTheme()
+    {
+        _theme = AnalystTheme.Next(_theme.Name);
+        if (_widgets != null)
+        {
+            AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
+        }
+        RefreshCurrent(manual: false, forceRebuild: true);
+        PersistUiState();
+    }
+
+    private void SwitchMode(bool greenhouseMode)
+    {
+        if (_greenhouseMode == greenhouseMode) return;
+        _greenhouseMode = greenhouseMode;
+        if (_widgets != null)
+            AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
+        RefreshCurrent(manual: true, forceRebuild: true);
+        PersistUiState();
+    }
+
+    private void SwitchEntity(int delta)
+    {
+        if (_greenhouseMode)
+        {
+            if (_greenhouses.Count == 0) return;
+            _selectedGhIndex = (_selectedGhIndex + delta + _greenhouses.Count) % _greenhouses.Count;
+            RefreshCurrentGreenhouse(manual: true, forceRebuild: true);
+            PersistUiState();
+            return;
+        }
+
+        if (_venues.Count == 0) return;
+        _selectedIndex = (_selectedIndex + delta + _venues.Count) % _venues.Count;
+        RefreshCurrentVenue(manual: true, forceRebuild: true);
+        PersistUiState();
+    }
+
+    private void RefreshCurrent(bool manual, bool forceRebuild)
+    {
+        if (_greenhouseMode) RefreshCurrentGreenhouse(manual, forceRebuild);
+        else RefreshCurrentVenue(manual, forceRebuild);
+    }
+
+    private void SelectTab(int tab)
+    {
+        _activeTab = Math.Clamp(tab, 0, 2);
+        ApplyActiveTabVisuals();
+        if (_widgets != null)
+            AnalystPanelBuilder.ApplyTheme(_widgets, _theme, _greenhouseMode, _activeTab);
+        RebuildActiveLayout();
+        PersistUiState();
+    }
+
+    private void ApplyActiveTabVisuals()
+    {
+        if (_widgets == null) return;
+        _widgets.OverviewView.SetActive(_activeTab == 0);
+        _widgets.ReviewsView.SetActive(_activeTab == 1);
+        _widgets.AiView.SetActive(_activeTab == 2);
+    }
+
+    private void RefreshCurrentVenue(bool manual, bool forceRebuild)
+    {
+        if (_widgets == null) return;
+
+        _venues = _collector.GetPlayerVenues();
+        if (_venues.Count == 0)
+        {
+            _currentSnapshot = null;
+            _currentReport = null;
+            _lastRenderedKey = "EMPTY_VENUE";
+            _widgets.VenueTitleText.text = "NIVALIS ANALYST";
+            _widgets.VenueSubtitleText.text = "No owned/rented venues found yet. Load a venue save and click Refresh.";
+            UiKit.SetKpiCard(_widgets.Kpi1, "Health Score", "--", "No venue", 0f, _theme.TextMuted, _theme);
+            UiKit.SetKpiCard(_widgets.Kpi2, "Rating", "--", "0 reviews", 0f, _theme.TextMuted, _theme);
+            UiKit.SetKpiCard(_widgets.Kpi3, "Capacity", "--", "0 seats", 0f, _theme.TextMuted, _theme);
+            UiKit.SetKpiCard(_widgets.Kpi4, "Price Advisor", "Idle", "Waiting", 0f, _theme.TextMuted, _theme);
+            UiKit.ClearChildren(_widgets.LeftScroll.Content);
+            UiKit.ClearChildren(_widgets.RightScroll.Content);
+            UiKit.ClearChildren(_widgets.SecondaryScroll.Content);
+            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.Info,
+                "<b>No player venues detected.</b>\nLoad a save where you own or rent at least one venue, then click <b>Refresh</b>.");
+            UpdateAiHeader();
+            RebuildActiveLayout();
+            return;
+        }
+
+        if (_selectedIndex < 0 || _selectedIndex >= _venues.Count) _selectedIndex = 0;
+        var venue = _venues[_selectedIndex];
+
+        var snapshot = _collector.Collect(venue, logSummary: manual, invalidatePriceAdvisorCache: manual);
+        if (snapshot == null)
+        {
+            UiKit.ClearChildren(_widgets.RightScroll.Content);
+            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.Critical,
+                "<b>Could not collect venue data.</b>\nCheck BepInEx/LogOutput.log for details.");
+            RebuildActiveLayout();
+            return;
+        }
+
+        _lastUpdatedStamp = DateTime.Now.ToString("HH:mm:ss");
+        var report = DeterministicAnalyzer.Analyze(snapshot);
+        _currentSnapshot = snapshot;
+        _currentReport = report;
+        _cache.StoreDiagnostics(report);
+
+        string renderKey = $"V|{snapshot.VenueId}|{report.SnapshotFingerprint}|{_theme.Name}";
+        RenderVenueHeaderAndKpis(snapshot, report);
+
+        if (forceRebuild || !string.Equals(_lastRenderedKey, renderKey, StringComparison.Ordinal))
+        {
+            _lastRenderedKey = renderKey;
+            RenderVenueOverviewCards(snapshot, report);
+            RenderVenueReviewCards(snapshot, report);
+            RenderAiCachedState(report);
+            RebuildActiveLayout();
+        }
+    }
+
+    private void RenderVenueHeaderAndKpis(VenueSnapshot s, DiagnosticsReport r)
+    {
+        if (_widgets == null) return;
+        _widgets.VenueTitleText.text = $"{UiKit.Escape(s.VenueName)}  <size=14><color={_theme.AccentHex}>({_selectedIndex + 1}/{_venues.Count})</color></size>";
+        _widgets.VenueSubtitleText.text = $"{UiKit.Escape(s.DistrictName)}  ·  Lv.{s.Level}  ·  Day {s.CurrentDay}  ·  Updated {_lastUpdatedStamp}";
+
+        UiKit.SetKpiCard(_widgets.Kpi1, "Health Score", $"{r.OverallHealthScore}/100",
+            $"{r.Findings.Count(f => f.Severity == FindingSeverity.Critical)} critical · {r.Findings.Count(f => f.Severity == FindingSeverity.Warning)} warn",
+            r.OverallHealthScore / 100f, _theme.ColorForScore(r.OverallHealthScore), _theme);
+
+        int starsFilled = Math.Clamp((int)Math.Round(s.AvgReviewScore), 0, 5);
+        string starGlyph = new string('★', starsFilled) + new string('☆', 5 - starsFilled);
+        UiKit.SetKpiCard(_widgets.Kpi2, "Rating", $"{s.AvgReviewScore:0.00}  <size=14>{starGlyph}</size>",
+            $"{r.ReviewIssues.AnalyzedCount} recent ({r.ReviewIssues.PositiveCount}+ / {r.ReviewIssues.NegativeCount}-)",
+            s.AvgReviewScore / 5f, _theme.ColorForScore((int)(s.AvgReviewScore * 20)), _theme);
+
+        Color capColor = r.Capacity.Status switch
+        {
+            CapacityStatus.Overbooked => _theme.Critical,
+            CapacityStatus.CanExpand => _theme.Good,
+            CapacityStatus.Underutilized => _theme.Warning,
+            _ => _theme.Accent
+        };
+        string capValue = r.Capacity.Status == CapacityStatus.CanExpand
+            ? $"Expand {r.Capacity.CurrentSeats} -> {r.Capacity.RecommendedTargetSeats}"
+            : r.Capacity.Status.ToString();
+        UiKit.SetKpiCard(_widgets.Kpi3, "Capacity", capValue,
+            $"{s.SeatsCount} seats · {s.TablesCount} tables · {s.Staff.TotalStaff} staff",
+            r.Capacity.Status == CapacityStatus.Overbooked ? 0.25f : r.Capacity.Status == CapacityStatus.Underutilized ? 0.5f : 0.92f,
+            capColor, _theme);
+
+        UiKit.SetKpiCard(_widgets.Kpi4, "Price Advisor",
+            s.PriceAdvisorActive ? $"Active ({s.PriceAdvisorTargetSatisfaction:0}%)" : "Fallback",
+            $"{s.MenuItems.Count} menu items · Clean {s.CleanlinessScore * 100:0}%",
+            s.PriceAdvisorActive ? 1f : 0.65f,
+            s.PriceAdvisorActive ? _theme.Good : _theme.Warning, _theme);
+    }
+
+    private void RenderVenueOverviewCards(VenueSnapshot s, DiagnosticsReport r)
+    {
+        if (_widgets == null) return;
+        var left = _widgets.LeftScroll.Content;
+        var right = _widgets.RightScroll.Content;
+        UiKit.ClearChildren(left);
+        UiKit.ClearChildren(right);
+
+        // Left column: Pillar bars + quick environment/capacity stats
+        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Pillar Scores");
+        foreach (var p in r.Pillars)
+        {
+            UiKit.CreatePillarBarRow(left, _theme, _widgets.BodyFont, p.Label, p.Score, p.Summary);
+        }
+
+        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Operations & Comfort");
+        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Cleanliness", s.CleanlinessScore * 100f, 90f, 100f, "%");
+        float comfortPct = s.AverageFurnitureComfort <= 1.5f ? s.AverageFurnitureComfort * 100f : s.AverageFurnitureComfort;
+        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Comfort", comfortPct, 85f, 100f, "%");
+        UiKit.CreateCompactInfoCard(left, _theme, _widgets.BodyFont, _theme.Info,
+            $"<b>Uncovered Seats:</b> {s.UncoveredSeatsCount}/{s.SeatsCount}\n" +
+            $"<b>Decorations:</b> {s.DecorationsCount} placed  ·  {s.AvailableDecorationSpots} free spots\n" +
+            $"<b>Staff:</b> {s.Staff.Cooks}C / {s.Staff.Servers}S / {s.Staff.Cleaners}CL / {s.Staff.Managers}M  ·  Hap {s.Staff.AverageHappiness:0}%\n" +
+            $"<b>Storage:</b> Norm {s.StorageNormalUsed}/{s.StorageNormalCapacity}  ·  Fridge {s.StorageFridgeUsed}/{s.StorageFridgeCapacity}", 12f);
+
+        // Right column: Prioritized finding cards + Menu pricing cards
+        UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, $"Prioritized Findings ({r.Findings.Count})");
+        if (r.Findings.Count == 0)
+        {
+            UiKit.CreateCompactInfoCard(right, _theme, _widgets.BodyFont, _theme.Good,
+                "<b>Everything looks balanced!</b>\nNo critical issues or urgent bottlenecks detected.");
+        }
+        else
+        {
+            foreach (var f in r.Findings)
+            {
+                UiKit.CreateFindingCard(right, _theme, _widgets.BodyFont, f.Severity, f.Title, f.Evidence, f.Recommendation);
+            }
+        }
+
+        if (s.MenuItems.Count > 0)
+        {
+            UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, $"Menu & Pricing ({s.MenuItems.Count})");
+            foreach (var m in s.MenuItems)
+            {
+                bool aligned = m.SuggestedPrice <= 0 || m.CurrentPrice == m.SuggestedPrice;
+                Color stripe = aligned ? _theme.Good : (m.CurrentPrice > m.SuggestedPrice ? _theme.Warning : _theme.Info);
+                string priceLine = aligned
+                    ? $"{m.CurrentPrice}c <color={_theme.GoodHex}>(aligned)</color>"
+                    : $"{m.CurrentPrice}c -> <color={_theme.AccentHex}><b>{m.SuggestedPrice}c</b></color>";
+                UiKit.CreateCompactInfoCard(right, _theme, _widgets.BodyFont, stripe,
+                    $"<b>{UiKit.Escape(m.Name)}</b>  ·  {priceLine}  ·  Sat <b>{m.CurrentSatisfaction:0}%</b>  ·  <color={_theme.MutedHex}>{m.SupplyState}</color>", 12.5f);
+            }
+        }
+    }
+
+    private void RenderVenueReviewCards(VenueSnapshot s, DiagnosticsReport r)
+    {
+        if (_widgets == null) return;
+        var container = _widgets.SecondaryScroll.Content;
+        UiKit.ClearChildren(container);
+
+        var ri = r.ReviewIssues;
+        UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, "Root-Cause Summary");
+        UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Accent,
+            $"<b>Analyzed:</b> {ri.AnalyzedCount}  (<color={_theme.GoodHex}>{ri.PositiveCount}+</color> / <color={_theme.CriticalHex}>{ri.NegativeCount}-</color>)    " +
+            $"<b>Untaken Orders:</b> {ri.OrdersNotTaken}    <b>Missing Food:</b> {ri.IncompleteDeliveries}    <b>Service:</b> {ri.ServiceQualityIssues}\n" +
+            $"<b>Rain Hits:</b> {ri.RainDiscomfortCount}    <b>Snow Hits:</b> {ri.SnowDiscomfortCount}    <b>Uncovered:</b> {s.UncoveredSeatsCount}/{s.SeatsCount}    " +
+            $"<b>Cleanliness:</b> {ri.CleanlinessIssues}    <b>Comfort:</b> {ri.FurnitureComfortIssues}" +
+            (ri.MostMentionedProblemItems.Count > 0 ? $"\n<b>Most Criticized:</b> <color={_theme.WarningHex}>{UiKit.Escape(string.Join(", ", ri.MostMentionedProblemItems))}</color>" : ""), 12.5f);
+
+        UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Recent Reviews ({s.Reviews.Count})");
+        if (s.Reviews.Count == 0)
+        {
+            UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Info, "No customer reviews recorded yet.");
+        }
+        else
+        {
+            foreach (var rev in s.Reviews.Take(35))
+            {
+                UiKit.CreateReviewCard(container, _theme, _widgets.BodyFont, rev);
+            }
+        }
+    }
+
+    private void RefreshCurrentGreenhouse(bool manual, bool forceRebuild)
+    {
+        if (_widgets == null) return;
+
+        _greenhouses = _ghCollector.GetPlayerGreenhouses();
+        if (_greenhouses.Count == 0)
+        {
+            _currentGhSnapshot = null;
+            _currentGhReport = null;
+            _lastRenderedKey = "EMPTY_GH";
+            _widgets.VenueTitleText.text = "GREENHOUSE HELPER";
+            _widgets.VenueSubtitleText.text = "No owned/rented greenhouses found yet. Acquire one and click Refresh.";
+            UiKit.SetKpiCard(_widgets.Kpi1, "GH Health", "--", "No greenhouse", 0f, _theme.TextMuted, _theme);
+            UiKit.SetKpiCard(_widgets.Kpi2, "Farming", "--", "Lv.--", 0f, _theme.TextMuted, _theme);
+            UiKit.SetKpiCard(_widgets.Kpi3, "Expansion", "--", "0 modules", 0f, _theme.TextMuted, _theme);
+            UiKit.SetKpiCard(_widgets.Kpi4, "Venue Demand", "--", "0 crops", 0f, _theme.TextMuted, _theme);
+            UiKit.ClearChildren(_widgets.LeftScroll.Content);
+            UiKit.ClearChildren(_widgets.RightScroll.Content);
+            UiKit.ClearChildren(_widgets.SecondaryScroll.Content);
+            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.GreenhouseAccent,
+                "<b>No player greenhouses detected.</b>\nOnce you own or rent a greenhouse, click <b>Refresh</b> for crop, module, environment, and expansion guidance.");
+            UpdateAiHeader();
+            RebuildActiveLayout();
+            return;
+        }
+
+        if (_selectedGhIndex < 0 || _selectedGhIndex >= _greenhouses.Count) _selectedGhIndex = 0;
+        var gh = _greenhouses[_selectedGhIndex];
+
+        var snapshot = _ghCollector.Collect(gh, logSummary: manual);
+        if (snapshot == null)
+        {
+            UiKit.ClearChildren(_widgets.RightScroll.Content);
+            UiKit.CreateCompactInfoCard(_widgets.RightScroll.Content, _theme, _widgets.BodyFont, _theme.Critical,
+                "<b>Could not collect greenhouse data.</b>\nCheck BepInEx/LogOutput.log for details.");
+            RebuildActiveLayout();
+            return;
+        }
+
+        _lastUpdatedStamp = DateTime.Now.ToString("HH:mm:ss");
+        var report = GreenhouseAnalyzer.Analyze(snapshot);
+        _currentGhSnapshot = snapshot;
+        _currentGhReport = report;
+
+        string renderKey = $"G|{snapshot.GreenhouseId}|{report.SnapshotFingerprint}|{_theme.Name}";
+        RenderGreenhouseHeaderAndKpis(snapshot, report);
+
+        if (forceRebuild || !string.Equals(_lastRenderedKey, renderKey, StringComparison.Ordinal))
+        {
+            _lastRenderedKey = renderKey;
+            RenderGreenhouseOverviewCards(snapshot, report);
+            RenderGreenhouseModulesAndCropsCards(snapshot, report);
+            RenderGreenhouseAiCachedState(report);
+            RebuildActiveLayout();
+        }
+    }
+
+    private void RenderGreenhouseHeaderAndKpis(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
+    {
+        if (_widgets == null) return;
+        _widgets.VenueTitleText.text = $"{UiKit.Escape(s.GreenhouseName)}  <size=14><color={UiKit.ToHex(_theme.GreenhouseAccent)}>({_selectedGhIndex + 1}/{_greenhouses.Count})</color></size>";
+        _widgets.VenueSubtitleText.text = $"Farming Lv.{s.FarmingLevel}  ·  Day {s.CurrentDay}  ·  GH {s.OwnedGreenhousesCount}/{s.TotalGreenhousesInGame}  ·  Updated {_lastUpdatedStamp}";
+
+        UiKit.SetKpiCard(_widgets.Kpi1, "GH Health", $"{r.OverallHealthScore}/100",
+            $"{r.Findings.Count(f => f.Severity == FindingSeverity.Critical)} critical · {r.Findings.Count(f => f.Severity == FindingSeverity.Warning)} warn",
+            r.OverallHealthScore / 100f, _theme.ColorForScore(r.OverallHealthScore), _theme);
+
+        int activeMods = s.Modules.Count(m => m.IsPlanted);
+        float activeRatio = s.Modules.Count > 0 ? activeMods / (float)s.Modules.Count : 0f;
+        UiKit.SetKpiCard(_widgets.Kpi2, "Modules", $"{activeMods}/{s.Modules.Count}",
+            $"{s.Modules.Count(m => m.ReadyForHarvest)} ready · Farming Lv.{s.FarmingLevel}",
+            activeRatio, _theme.GreenhouseAccent, _theme);
+
+        Color expColor = r.Expansion.Status switch
+        {
+            GreenhouseExpansionStatus.OptimizeFirst => _theme.Warning,
+            GreenhouseExpansionStatus.ExpandStorage => _theme.Warning,
+            GreenhouseExpansionStatus.AddModules => _theme.Good,
+            GreenhouseExpansionStatus.AcquireNewGreenhouse => _theme.Accent,
+            _ => _theme.Info
+        };
+        string expVal = r.Expansion.Status == GreenhouseExpansionStatus.AddModules
+            ? $"Add ({r.Expansion.CurrentModules} -> {r.Expansion.RecommendedTargetModules})"
+            : r.Expansion.Status.ToString();
+        UiKit.SetKpiCard(_widgets.Kpi3, "Expansion", expVal,
+            $"{s.Upgrades.Count(u => u.IsOwned)}/{s.Upgrades.Count} upgrades · Compost {(s.HasCompost ? "ON" : "OFF")}",
+            r.Expansion.Status == GreenhouseExpansionStatus.OptimizeFirst ? 0.45f : 0.9f, expColor, _theme);
+
+        int covered = s.VenueCropDemands.Count(d => d.CurrentlyGrowingCount > 0);
+        int totalDem = s.VenueCropDemands.Count;
+        float demRatio = totalDem > 0 ? covered / (float)totalDem : 1f;
+        UiKit.SetKpiCard(_widgets.Kpi4, "Venue Crops", totalDem > 0 ? $"{covered}/{totalDem}" : "None",
+            totalDem > 0 ? "growing for active menus" : "no plant dishes active",
+            demRatio, _theme.ColorForScore((int)(demRatio * 100)), _theme);
+    }
+
+    private void RenderGreenhouseOverviewCards(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
+    {
+        if (_widgets == null) return;
+        var left = _widgets.LeftScroll.Content;
+        var right = _widgets.RightScroll.Content;
+        UiKit.ClearChildren(left);
+        UiKit.ClearChildren(right);
+
+        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Pillar Scores");
+        foreach (var p in r.Pillars)
+        {
+            UiKit.CreatePillarBarRow(left, _theme, _widgets.BodyFont, p.Label, p.Score, p.Summary);
+        }
+
+        UiKit.CreateSectionHeader(left, _theme, _widgets.TitleFont, "Environment Targets");
+        var env = r.EnvironmentTarget;
+        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Temperature", env.CurrentTemp, env.TargetTemp, 40f, "°");
+        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Humidity", env.CurrentHumidity, env.TargetHumidity, 100f, "%");
+        UiKit.CreateMeterRow(left, _theme, _widgets.BodyFont, "Brightness", env.CurrentBrightness, env.TargetBrightness, 100f, "%");
+        UiKit.CreateCompactInfoCard(left, _theme, _widgets.BodyFont, _theme.GreenhouseAccent,
+            $"<color={_theme.SecondaryHex}>{UiKit.Escape(env.Rationale)}</color>\n" +
+            $"<b>Compost:</b> {(s.HasCompost ? $"Active (+{s.CompostSpeedBonus * 100:0}%)" : "Inactive")} ({s.CompostingMachinesCount} machine(s))\n" +
+            $"<b>Storage:</b> Norm {s.StorageNormalUsed}/{s.StorageNormalCapacity}  ·  Fridge {s.StorageFridgeUsed}/{s.StorageFridgeCapacity}", 11.5f);
+
+        // Right column: What to Plant + Findings
+        if (r.PlantingRecommendations.Count > 0)
+        {
+            UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, "What to Plant Now");
+            foreach (var rec in r.PlantingRecommendations.Take(6))
+            {
+                Color stripe = rec.Priority == "High" ? _theme.Critical : rec.Priority == "Medium" ? _theme.Warning : _theme.Info;
+                string modTag = !string.IsNullOrWhiteSpace(rec.CompatibleInstalledModule)
+                    ? $"<color={_theme.GoodHex}>[Fits: {UiKit.Escape(rec.CompatibleInstalledModule)}]</color>"
+                    : rec.RequiresHigherFarmingLevel
+                        ? $"<color={_theme.MutedHex}>[Needs {UiKit.Escape(rec.RequiredModuleToBuy)} Lv.{rec.RequiredFarmingLevel}]</color>"
+                        : !string.IsNullOrWhiteSpace(rec.RequiredModuleToBuy)
+                            ? $"<color={_theme.WarningHex}>[Buy: {UiKit.Escape(rec.RequiredModuleToBuy)}]</color>"
+                            : "";
+                UiKit.CreateCompactInfoCard(right, _theme, _widgets.BodyFont, stripe,
+                    $"<color={UiKit.ToHex(stripe)}><b>[{rec.Priority.ToUpperInvariant()}]</b></color>  <b>{UiKit.Escape(rec.CropName)}</b>  {modTag}\n" +
+                    $"<color={_theme.SecondaryHex}>{UiKit.Escape(rec.Reason)}</color>", 12.5f);
+            }
+        }
+
+        UiKit.CreateSectionHeader(right, _theme, _widgets.TitleFont, $"Findings & Progression ({r.Findings.Count})");
+        foreach (var f in r.Findings)
+        {
+            UiKit.CreateFindingCard(right, _theme, _widgets.BodyFont, f.Severity, f.Title, f.Evidence, f.Recommendation);
+        }
+    }
+
+    private void RenderGreenhouseModulesAndCropsCards(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
+    {
+        if (_widgets == null) return;
+        var container = _widgets.SecondaryScroll.Content;
+        UiKit.ClearChildren(container);
+
+        UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Active Venue Crop Demand ({s.VenueCropDemands.Count})");
+        if (s.VenueCropDemands.Count == 0)
+        {
+            UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Info, "No plant-based ingredients found on active venue menus.");
+        }
+        else
+        {
+            foreach (var d in s.VenueCropDemands)
+            {
+                Color stripe = d.CurrentlyGrowingCount > 0 ? _theme.Good : d.IsLowStockInAnyVenue ? _theme.Critical : _theme.Warning;
+                string badge = d.CurrentlyGrowingCount > 0
+                    ? $"GROWING ({d.CurrentlyGrowingCount})"
+                    : d.IsLowStockInAnyVenue ? "LOW STOCK" : "MISSING";
+                UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, stripe,
+                    $"<color={UiKit.ToHex(stripe)}><b>[{badge}]</b></color>  <b>{UiKit.Escape(d.CropName)}</b>  ·  {d.UsedInDishesCount} dish(es) in {d.UsedInVenuesCount} venue(s)  ·  GH stock: {d.StockInGreenhouse}", 12.5f);
+            }
+        }
+
+        UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Installed Modules ({s.Modules.Count})");
+        if (s.Modules.Count == 0)
+        {
+            UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, _theme.Warning, "No modules placed yet.");
+        }
+        else
+        {
+            foreach (var m in s.Modules)
+            {
+                UiKit.CreateModuleCard(container, _theme, _widgets.BodyFont, m);
+            }
+        }
+
+        if (s.Upgrades.Count > 0)
+        {
+            UiKit.CreateSectionHeader(container, _theme, _widgets.TitleFont, $"Greenhouse Upgrades ({s.Upgrades.Count(u => u.IsOwned)}/{s.Upgrades.Count})");
+            foreach (var u in s.Upgrades)
+            {
+                Color stripe = u.IsOwned ? _theme.Good : u.IsUnlocked ? _theme.Warning : _theme.TextMuted;
+                string badge = u.IsOwned ? "OWNED" : u.IsUnlocked ? $"~{u.BuyPrice}c" : $"LV.{u.RequiredFarmingLevel}";
+                UiKit.CreateCompactInfoCard(container, _theme, _widgets.BodyFont, stripe,
+                    $"<color={UiKit.ToHex(stripe)}><b>[{badge}]</b></color>  <b>{UiKit.Escape(u.Name)}</b>  <color={_theme.MutedHex}>(Yield +{u.YieldBonus * 100:0}%, Speed +{u.GrowthSpeedBonus * 100:0}%)</color>", 12.5f);
+            }
+        }
     }
 
     private Venue? FindVenueByName(string name)
@@ -301,9 +836,9 @@ public sealed class AnalystPanelController : IDisposable
         _restoreScrollOnNextOpen = false;
         try
         {
-            _widgets.OverviewScrollRect.verticalNormalizedPosition = _pendingOverviewScroll;
-            _widgets.ReviewsScrollRect.verticalNormalizedPosition = _pendingReviewsScroll;
-            _widgets.AiScrollRect.verticalNormalizedPosition = _pendingAiScroll;
+            _widgets.RightScroll.Scroll.verticalNormalizedPosition = _pendingOverviewScroll;
+            _widgets.SecondaryScroll.Scroll.verticalNormalizedPosition = _pendingReviewsScroll;
+            _widgets.AiScroll.Scroll.verticalNormalizedPosition = _pendingAiScroll;
         }
         catch { }
     }
@@ -319,9 +854,11 @@ public sealed class AnalystPanelController : IDisposable
         {
             try
             {
-                _pendingOverviewScroll = _widgets.OverviewScrollRect.verticalNormalizedPosition;
-                _pendingReviewsScroll = _widgets.ReviewsScrollRect.verticalNormalizedPosition;
-                _pendingAiScroll = _widgets.AiScrollRect.verticalNormalizedPosition;
+                _pendingOverviewScroll = _widgets.RightScroll.Scroll.verticalNormalizedPosition;
+                _pendingReviewsScroll = _widgets.SecondaryScroll.Scroll.verticalNormalizedPosition;
+                _pendingAiScroll = _widgets.AiScroll.Scroll.verticalNormalizedPosition;
+                _panelOffsetX = _widgets.WindowRoot.anchoredPosition.x;
+                _panelOffsetY = _widgets.WindowRoot.anchoredPosition.y;
             }
             catch { }
         }
@@ -334,132 +871,11 @@ public sealed class AnalystPanelController : IDisposable
             LastGreenhouseName = _lastGreenhouseName,
             OverviewScroll = _pendingOverviewScroll,
             ReviewsScroll = _pendingReviewsScroll,
-            AiScroll = _pendingAiScroll
+            AiScroll = _pendingAiScroll,
+            ThemeName = _theme.Name,
+            PanelOffsetX = _panelOffsetX,
+            PanelOffsetY = _panelOffsetY
         });
-    }
-
-    private void EnsureOpenCursor()
-    {
-        if (_isOpen) return;
-        _cursorWasVisible = Cursor.visible;
-        _previousLockState = Cursor.lockState;
-        Cursor.visible = true;
-        Cursor.lockState = CursorLockMode.None;
-        _isOpen = true;
-    }
-
-    private void SwitchMode(bool greenhouseMode)
-    {
-        if (_greenhouseMode == greenhouseMode) return;
-        _greenhouseMode = greenhouseMode;
-        UpdateModeChrome();
-        RefreshCurrent(manual: true);
-        PersistUiState();
-    }
-
-    private void UpdateModeChrome()
-    {
-        if (_widgets == null) return;
-        _widgets.ModeVenuesBg.color = _greenhouseMode ? AnalystPanelBuilder.BgTabIdle : AnalystPanelBuilder.BgAccent;
-        _widgets.ModeGreenhouseBg.color = _greenhouseMode ? new Color(0.10f, 0.48f, 0.34f, 1f) : AnalystPanelBuilder.BgTabIdle;
-        _widgets.TabReviewsLabel.text = _greenhouseMode ? "Modules & Crops" : "Reviews";
-    }
-
-    public void Close()
-    {
-        if (!_isOpen) return;
-        PersistUiState();
-        _restoreScrollOnNextOpen = true;
-        _isOpen = false;
-        _widgets?.RootCanvas.SetActive(false);
-        Cursor.visible = _cursorWasVisible;
-        Cursor.lockState = _previousLockState;
-        _log.LogInfo("Panel closed.");
-    }
-
-    private void SwitchEntity(int delta)
-    {
-        if (_greenhouseMode)
-        {
-            if (_greenhouses.Count == 0) return;
-            _selectedGhIndex = (_selectedGhIndex + delta + _greenhouses.Count) % _greenhouses.Count;
-            RefreshCurrentGreenhouse(manual: true);
-            PersistUiState();
-            return;
-        }
-
-        if (_venues.Count == 0) return;
-        _selectedIndex = (_selectedIndex + delta + _venues.Count) % _venues.Count;
-        RefreshCurrentVenue(manual: true);
-        PersistUiState();
-    }
-
-    private void RefreshCurrent(bool manual)
-    {
-        if (_greenhouseMode) RefreshCurrentGreenhouse(manual);
-        else RefreshCurrentVenue(manual);
-    }
-
-    private void SelectTab(int tab)
-    {
-        _activeTab = Math.Clamp(tab, 0, 2);
-        ApplyActiveTabVisuals();
-        PersistUiState();
-    }
-
-    private void ApplyActiveTabVisuals()
-    {
-        if (_widgets == null) return;
-        _widgets.OverviewView.SetActive(_activeTab == 0);
-        _widgets.ReviewsView.SetActive(_activeTab == 1);
-        _widgets.AiView.SetActive(_activeTab == 2);
-
-        _widgets.TabOverviewBg.color = _activeTab == 0 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
-        _widgets.TabReviewsBg.color = _activeTab == 1 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
-        _widgets.TabAiBg.color = _activeTab == 2 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
-    }
-
-    private void RefreshCurrentVenue(bool manual)
-    {
-        if (_widgets == null || _collector == null) return;
-
-        _venues = _collector.GetPlayerVenues();
-        if (_venues.Count == 0)
-        {
-            _currentSnapshot = null;
-            _currentReport = null;
-            _widgets.VenueTitleText.text = "NIVALIS ANALYST";
-            _widgets.VenueSubtitleText.text = "No owned/rented venues found yet. Open a venue save and refresh.";
-            _widgets.PriceAdvisorBadge.text = "";
-            _widgets.OverviewText.text = "No player venues detected.\n\nLoad a save where you own or rent at least one venue, then click <b>Refresh</b>.";
-            _widgets.ReviewsText.text = "No review data available.";
-            UpdateAiHeader();
-            RebuildActiveLayout();
-            return;
-        }
-
-        if (_selectedIndex < 0 || _selectedIndex >= _venues.Count) _selectedIndex = 0;
-        var venue = _venues[_selectedIndex];
-
-        var snapshot = _collector.Collect(venue, logSummary: manual, invalidatePriceAdvisorCache: manual);
-        if (snapshot == null)
-        {
-            _widgets.OverviewText.text = "Could not collect venue data. Check BepInEx/LogOutput.log for details.";
-            RebuildActiveLayout();
-            return;
-        }
-
-        _lastUpdatedStamp = DateTime.Now.ToString("HH:mm:ss");
-        var report = DeterministicAnalyzer.Analyze(snapshot);
-        _currentSnapshot = snapshot;
-        _currentReport = report;
-        _cache.StoreDiagnostics(report);
-
-        RenderHeader(snapshot, report);
-        RenderOverview(snapshot, report);
-        RenderReviews(snapshot, report);
-        RenderAiCachedState(report);
-        RebuildActiveLayout();
     }
 
     private void RebuildActiveLayout()
@@ -468,166 +884,30 @@ public sealed class AnalystPanelController : IDisposable
         try
         {
             Canvas.ForceUpdateCanvases();
-            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.OverviewContent);
-            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.ReviewsContent);
-            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.AiContent);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.LeftScroll.Content);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.RightScroll.Content);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.SecondaryScroll.Content);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_widgets.AiScroll.Content);
         }
         catch { }
     }
 
-    private void RenderHeader(VenueSnapshot s, DiagnosticsReport r)
-    {
-        if (_widgets == null) return;
-
-        _widgets.VenueTitleText.text = $"{Escape(s.VenueName)}  <size=16><color=#7AD7F0>({_selectedIndex + 1}/{_venues.Count})</color></size>";
-        string stamp = string.IsNullOrEmpty(_lastUpdatedStamp) ? "" : $"  |  Updated {_lastUpdatedStamp}";
-        _widgets.VenueSubtitleText.text = $"{Escape(s.DistrictName)}  |  Lv.{s.Level}  |  Day {s.CurrentDay}  |  Health: <b>{r.OverallHealthScore}/100</b>  |  Rating: <b>{s.AvgReviewScore:0.00}/5</b>{stamp}";
-        _widgets.PriceAdvisorBadge.text = s.PriceAdvisorActive
-            ? $"<color=#64E6A0>PriceAdvisor: Active ({s.PriceAdvisorTargetSatisfaction:0}%)</color>"
-            : "<color=#E6C664>PriceAdvisor: Fallback</color>";
-    }
-
-    private void RenderOverview(VenueSnapshot s, DiagnosticsReport r)
-    {
-        if (_widgets == null) return;
-
-        var sb = new StringBuilder(1024);
-
-        string capColor = r.Capacity.Status switch
-        {
-            CapacityStatus.Overbooked => "#FF6B6B",
-            CapacityStatus.CanExpand => "#64E6A0",
-            CapacityStatus.Underutilized => "#F4C95D",
-            _ => "#7AD7F0"
-        };
-
-        sb.AppendLine($"<b><color=#52E0FA>VENUE HEALTH: {r.OverallHealthScore}/100</color></b>   |   Rating: <b>{s.AvgReviewScore:0.00}/5.00</b>   |   Capacity: <color={capColor}><b>{r.Capacity.Status}</b></color> ({s.SeatsCount} seats, {s.TablesCount} tables)");
-        if (r.Capacity.Status == CapacityStatus.CanExpand && r.Capacity.RecommendedTargetSeats > r.Capacity.CurrentSeats)
-        {
-            sb.AppendLine($"<color=#64E6A0>Expansion target: {r.Capacity.CurrentSeats} -> {r.Capacity.RecommendedTargetSeats} seats</color>  ({Escape(r.Capacity.Rationale)})");
-        }
-        else
-        {
-            sb.AppendLine($"<color=#9FB9CC>{Escape(r.Capacity.Rationale)}</color>");
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("<b><color=#52E0FA>PILLAR SCORES</color></b>");
-        foreach (var p in r.Pillars)
-        {
-            string color = p.Score >= 80 ? "#64E6A0" : p.Score >= 60 ? "#F4C95D" : "#FF6B6B";
-            sb.AppendLine($"  <color={color}><b>{p.Score,3}/100</b></color>  <b>{Escape(p.Label)}</b>  <color=#9FB9CC>— {Escape(p.Summary)}</color>");
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("<b><color=#52E0FA>KEY DIAGNOSTIC FINDINGS (OFFLINE)</color></b>");
-        if (r.Findings.Count == 0)
-        {
-            sb.AppendLine("  <color=#64E6A0>Everything looks well balanced! No critical issues detected.</color>");
-        }
-        else
-        {
-            foreach (var f in r.Findings)
-            {
-                string tag = f.Severity switch
-                {
-                    FindingSeverity.Critical => "<color=#FF6B6B>[CRITICAL]</color>",
-                    FindingSeverity.Warning => "<color=#F4C95D>[WARNING]</color>",
-                    FindingSeverity.Opportunity => "<color=#64E6A0>[OPPORTUNITY]</color>",
-                    _ => "<color=#7AD7F0>[INFO]</color>"
-                };
-                sb.AppendLine($"{tag} <b>{Escape(f.Title)}</b>");
-                sb.AppendLine($"    <color=#B8CBD9>{Escape(f.Evidence)}</color>");
-                sb.AppendLine($"    <color=#DCEAF4>> {Escape(f.Recommendation)}</color>");
-                sb.AppendLine();
-            }
-        }
-
-        if (s.MenuItems.Count > 0)
-        {
-            sb.AppendLine("<b><color=#52E0FA>MENU & PRICING SNAPSHOT</color></b>");
-            foreach (var m in s.MenuItems)
-            {
-                string diff = m.SuggestedPrice > 0 && m.CurrentPrice != m.SuggestedPrice
-                    ? $" -> sug <b>{m.SuggestedPrice}</b>"
-                    : " (aligned)";
-                sb.AppendLine($"  - <b>{Escape(m.Name)}</b>: {m.CurrentPrice}{diff}  |  sat {m.CurrentSatisfaction:0}%  |  {m.SupplyState}");
-            }
-        }
-
-        _widgets.OverviewText.text = sb.ToString();
-    }
-
-    private void RenderReviews(VenueSnapshot s, DiagnosticsReport r)
-    {
-        if (_widgets == null) return;
-
-        var ri = r.ReviewIssues;
-        var sb = new StringBuilder(1024);
-
-        sb.AppendLine("<b><color=#52E0FA>STRUCTURED ROOT-CAUSE SUMMARY</color></b>");
-        sb.AppendLine($"  Analyzed: <b>{ri.AnalyzedCount}</b>  |  Positive: <color=#64E6A0>{ri.PositiveCount}</color>  |  Negative: <color=#FF6B6B>{ri.NegativeCount}</color>");
-        sb.AppendLine($"  Untaken Orders: <b>{ri.OrdersNotTaken}</b>   |   Incomplete Deliveries: <b>{ri.IncompleteDeliveries}</b>   |   Service Issues: <b>{ri.ServiceQualityIssues}</b>");
-        sb.AppendLine($"  Rain Discomfort: <b>{ri.RainDiscomfortCount}</b>   |   Snow Discomfort: <b>{ri.SnowDiscomfortCount}</b>   |   Uncovered Seats: <b>{s.UncoveredSeatsCount}/{s.SeatsCount}</b>");
-        sb.AppendLine($"  Cleanliness Hits: <b>{ri.CleanlinessIssues}</b>   |   Furniture Comfort Hits: <b>{ri.FurnitureComfortIssues}</b>");
-        if (ri.MostMentionedProblemItems.Count > 0)
-        {
-            sb.AppendLine($"  Most Criticized Items: <color=#F4C95D>{Escape(string.Join(", ", ri.MostMentionedProblemItems))}</color>");
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("<b><color=#52E0FA>RECENT REVIEWS</color></b>");
-        if (s.Reviews.Count == 0)
-        {
-            sb.AppendLine("  <color=#9FB9CC>No reviews recorded yet.</color>");
-        }
-        else
-        {
-            foreach (var rev in s.Reviews.Take(30))
-            {
-                string c = rev.Positive ? "#64E6A0" : "#FF6B6B";
-                var tags = new List<string>();
-                if (!rev.WasOrderTaken) tags.Add("NoOrder");
-                if (!rev.AllFoodDelivered) tags.Add("MissingFood");
-                if (rev.RainDiscomfort >= 0.25f) tags.Add("Rain");
-                if (rev.SnowDiscomfort >= 0.25f) tags.Add("Snow");
-                if (rev.RestaurantCleanliness < 0.65f) tags.Add("Dirty");
-                if (rev.FurnitureComfort < 0.60f) tags.Add("Comfort");
-                if (rev.ServiceQuality < 0.60f) tags.Add("Service");
-
-                string tagStr = tags.Count > 0 ? $" <color=#F4C95D>[{string.Join(", ", tags)}]</color>" : "";
-                string itemStr = !string.IsNullOrWhiteSpace(rev.MainItem) ? $" — {Escape(rev.MainItem)}" : "";
-                sb.AppendLine($"<color={c}><b>{rev.Score:0.0}★</b></color> Day {rev.Day}{itemStr}{tagStr}");
-                if (!string.IsNullOrWhiteSpace(rev.Text))
-                {
-                    sb.AppendLine($"  <color=#DCEAF4>{Escape(rev.Text)}</color>");
-                }
-                sb.AppendLine();
-            }
-        }
-
-        _widgets.ReviewsText.text = sb.ToString();
-    }
-
     private void CycleAiProvider()
     {
-        if (_config == null) return;
         var values = (AiProviderPreset[])Enum.GetValues(typeof(AiProviderPreset));
         int idx = Array.IndexOf(values, _config.ProviderPreset.Value);
-        var next = values[(idx + 1) % values.Length];
-        _config.CyclePreset(next);
+        _config.CyclePreset(values[(idx + 1) % values.Length]);
         UpdateAiHeader();
     }
 
     private void UpdateAiHeader()
     {
-        if (_widgets == null || _config == null) return;
-
+        if (_widgets == null) return;
         string extra = _config.ProviderPreset.Value == AiProviderPreset.Ollama
-            ? $"keep_alive={_config.OllamaKeepAlive.Value}"
-            : $"lang={_config.ReportLanguage.Value}";
+            ? $"keep_alive={_config.OllamaKeepAlive.Value}  ·  stream=on"
+            : $"lang={_config.ReportLanguage.Value}  ·  stream=on";
 
-        _widgets.AiProviderInfoText.text = $"Provider: {_config.ProviderPreset.Value}  |  Model: {_config.Model.Value}  |  {extra}";
+        _widgets.AiProviderInfoText.text = $"Provider: {_config.ProviderPreset.Value}  ·  Model: {_config.Model.Value}  ·  {extra}";
     }
 
     private void RenderAiCachedState(DiagnosticsReport report)
@@ -646,10 +926,10 @@ public sealed class AnalystPanelController : IDisposable
         {
             _widgets.AiCacheStatusText.text = "No cached AI report for this venue yet. Click 'Analyze with AI'.";
             _widgets.AiOutputText.text =
-                "The offline diagnostic in <b>Overview</b> is ready immediately.\n\n" +
+                "The offline dashboard in <b>Overview</b> and <b>Reviews</b> is ready immediately.\n\n" +
                 "Click <b>Analyze with AI</b> to synthesize customer reviews, capacity/expansion (X -> Y), weather cover, " +
                 "decorations, menu/PriceAdvisor gaps, and level upgrades into a prioritized action plan.\n\n" +
-                "<color=#9FB9CC>Tip: For local Ollama while gaming, keep_alive=0 unloads the model from VRAM right after replying.</color>";
+                $"<color={_theme.MutedHex}>Tip: With local Ollama while gaming, keep_alive=0 unloads the model from VRAM right after replying.</color>";
             return;
         }
 
@@ -657,210 +937,16 @@ public sealed class AnalystPanelController : IDisposable
         if (cached.AiResult.Success)
         {
             string status = stale
-                ? $"<color=#F4C95D>Cached (Outdated — venue changed since Day {cached.GameDay})</color>"
-                : $"<color=#64E6A0>Cached (Up to date — {cached.AiResult.Provider}/{cached.AiResult.Model}, {cached.AiResult.ElapsedMilliseconds} ms)</color>";
+                ? $"<color={_theme.WarningHex}>Cached (Outdated — venue changed since Day {cached.GameDay})</color>"
+                : $"<color={_theme.GoodHex}>Cached (Up to date — {cached.AiResult.Provider}/{cached.AiResult.Model}, {cached.AiResult.ElapsedMilliseconds / 1000.0:0.0}s)</color>";
             _widgets.AiCacheStatusText.text = status;
             _widgets.AiOutputText.text = FormatAiText(cached.AiResult.Content);
         }
         else
         {
-            _widgets.AiCacheStatusText.text = "<color=#FF6B6B>Last AI request failed</color>";
-            _widgets.AiOutputText.text = $"<color=#FF6B6B>{Escape(cached.AiResult.ErrorMessage)}</color>";
+            _widgets.AiCacheStatusText.text = $"<color={_theme.CriticalHex}>Last AI request failed</color>";
+            _widgets.AiOutputText.text = $"<color={_theme.CriticalHex}>{UiKit.Escape(cached.AiResult.ErrorMessage)}</color>";
         }
-    }
-
-    private void RefreshCurrentGreenhouse(bool manual)
-    {
-        if (_widgets == null) return;
-
-        _greenhouses = _ghCollector.GetPlayerGreenhouses();
-        if (_greenhouses.Count == 0)
-        {
-            _currentGhSnapshot = null;
-            _currentGhReport = null;
-            _widgets.VenueTitleText.text = "GREENHOUSE HELPER";
-            _widgets.VenueSubtitleText.text = "No owned/rented greenhouses found yet. Acquire one and click Refresh.";
-            _widgets.PriceAdvisorBadge.text = "";
-            _widgets.OverviewText.text = "No player greenhouses detected.\n\nOnce you own or rent a greenhouse, click <b>Refresh</b> to see what to plant, module advice, environment targets, and expansion timing.";
-            _widgets.ReviewsText.text = "No greenhouse modules available.";
-            UpdateAiHeader();
-            RebuildActiveLayout();
-            return;
-        }
-
-        if (_selectedGhIndex < 0 || _selectedGhIndex >= _greenhouses.Count) _selectedGhIndex = 0;
-        var gh = _greenhouses[_selectedGhIndex];
-
-        var snapshot = _ghCollector.Collect(gh, logSummary: manual);
-        if (snapshot == null)
-        {
-            _widgets.OverviewText.text = "Could not collect greenhouse data. Check BepInEx/LogOutput.log for details.";
-            RebuildActiveLayout();
-            return;
-        }
-
-        _lastUpdatedStamp = DateTime.Now.ToString("HH:mm:ss");
-        var report = GreenhouseAnalyzer.Analyze(snapshot);
-        _currentGhSnapshot = snapshot;
-        _currentGhReport = report;
-
-        RenderGreenhouseHeader(snapshot, report);
-        RenderGreenhouseOverview(snapshot, report);
-        RenderGreenhouseModulesAndCrops(snapshot, report);
-        RenderGreenhouseAiCachedState(report);
-        RebuildActiveLayout();
-    }
-
-    private void RenderGreenhouseHeader(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
-    {
-        if (_widgets == null) return;
-        _widgets.VenueTitleText.text = $"{Escape(s.GreenhouseName)}  <size=16><color=#64E6A0>({_selectedGhIndex + 1}/{_greenhouses.Count})</color></size>";
-        string stamp = string.IsNullOrEmpty(_lastUpdatedStamp) ? "" : $"  |  Updated {_lastUpdatedStamp}";
-        _widgets.VenueSubtitleText.text = $"Farming Lv.{s.FarmingLevel}  |  Day {s.CurrentDay}  |  Health: <b>{r.OverallHealthScore}/100</b>  |  Modules: <b>{s.Modules.Count}</b>{stamp}";
-        _widgets.PriceAdvisorBadge.text = $"<color=#64E6A0>GH Owned: {s.OwnedGreenhousesCount}/{s.TotalGreenhousesInGame}</color>";
-    }
-
-    private void RenderGreenhouseOverview(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
-    {
-        if (_widgets == null) return;
-        var sb = new StringBuilder(1280);
-
-        string expColor = r.Expansion.Status switch
-        {
-            GreenhouseExpansionStatus.OptimizeFirst => "#F4C95D",
-            GreenhouseExpansionStatus.ExpandStorage => "#F4C95D",
-            GreenhouseExpansionStatus.AddModules => "#64E6A0",
-            GreenhouseExpansionStatus.AcquireNewGreenhouse => "#52E0FA",
-            _ => "#7AD7F0"
-        };
-
-        sb.AppendLine($"<b><color=#64E6A0>GREENHOUSE HEALTH: {r.OverallHealthScore}/100</color></b>   |   Farming Lv.<b>{s.FarmingLevel}</b>   |   Expansion: <color={expColor}><b>{r.Expansion.Status}</b></color>");
-        if (r.Expansion.RecommendedTargetModules > r.Expansion.CurrentModules)
-        {
-            string buyMods = r.Expansion.RecommendedModulesToBuy.Count > 0
-                ? $" — consider: {Escape(string.Join(", ", r.Expansion.RecommendedModulesToBuy))}"
-                : "";
-            sb.AppendLine($"<color=#64E6A0>Target modules: {r.Expansion.CurrentModules} -> {r.Expansion.RecommendedTargetModules}{buyMods}</color>");
-        }
-        sb.AppendLine($"<color=#9FB9CC>{Escape(r.Expansion.Rationale)}</color>");
-
-        sb.AppendLine();
-        sb.AppendLine("<b><color=#52E0FA>PILLAR SCORES</color></b>");
-        foreach (var p in r.Pillars)
-        {
-            string color = p.Score >= 80 ? "#64E6A0" : p.Score >= 60 ? "#F4C95D" : "#FF6B6B";
-            sb.AppendLine($"  <color={color}><b>{p.Score,3}/100</b></color>  <b>{Escape(p.Label)}</b>  <color=#9FB9CC>— {Escape(p.Summary)}</color>");
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("<b><color=#52E0FA>ENVIRONMENT TARGET</color></b>");
-        var env = r.EnvironmentTarget;
-        sb.AppendLine($"  Temp: <b>{env.CurrentTemp:0.#}</b> -> <b>{env.TargetTemp:0.#}</b>  |  Humidity: <b>{env.CurrentHumidity:0.#}</b> -> <b>{env.TargetHumidity:0.#}</b>  |  Brightness: <b>{env.CurrentBrightness:0.#}</b> -> <b>{env.TargetBrightness:0.#}</b>");
-        sb.AppendLine($"  <color=#9FB9CC>{Escape(env.Rationale)}</color>");
-
-        if (r.PlantingRecommendations.Count > 0)
-        {
-            sb.AppendLine();
-            sb.AppendLine("<b><color=#52E0FA>WHAT TO PLANT NOW (VENUES &amp; PROFIT)</color></b>");
-            foreach (var rec in r.PlantingRecommendations.Take(6))
-            {
-                string pc = rec.Priority == "High" ? "#FF6B6B" : rec.Priority == "Medium" ? "#F4C95D" : "#7AD7F0";
-                string modInfo = !string.IsNullOrWhiteSpace(rec.CompatibleInstalledModule)
-                    ? $"[Fits: {Escape(rec.CompatibleInstalledModule)}]"
-                    : rec.RequiresHigherFarmingLevel
-                        ? $"[Needs {Escape(rec.RequiredModuleToBuy)} (Lv.{rec.RequiredFarmingLevel})]"
-                        : !string.IsNullOrWhiteSpace(rec.RequiredModuleToBuy)
-                            ? $"[Buy module: {Escape(rec.RequiredModuleToBuy)}]"
-                            : "";
-                sb.AppendLine($"  <color={pc}>[{rec.Priority}]</color> <b>{Escape(rec.CropName)}</b>  {modInfo}");
-                sb.AppendLine($"    <color=#B8CBD9>{Escape(rec.Reason)}</color>");
-            }
-        }
-
-        sb.AppendLine();
-        sb.AppendLine("<b><color=#52E0FA>KEY FINDINGS &amp; PROGRESSION STEPS</color></b>");
-        if (r.Findings.Count == 0)
-        {
-            sb.AppendLine("  <color=#64E6A0>Greenhouse looks well optimized!</color>");
-        }
-        else
-        {
-            foreach (var f in r.Findings)
-            {
-                string tag = f.Severity switch
-                {
-                    FindingSeverity.Critical => "<color=#FF6B6B>[CRITICAL]</color>",
-                    FindingSeverity.Warning => "<color=#F4C95D>[WARNING]</color>",
-                    FindingSeverity.Opportunity => "<color=#64E6A0>[OPPORTUNITY]</color>",
-                    _ => "<color=#7AD7F0>[INFO]</color>"
-                };
-                sb.AppendLine($"{tag} <b>{Escape(f.Title)}</b>");
-                sb.AppendLine($"    <color=#B8CBD9>{Escape(f.Evidence)}</color>");
-                sb.AppendLine($"    <color=#DCEAF4>> {Escape(f.Recommendation)}</color>");
-                sb.AppendLine();
-            }
-        }
-
-        _widgets.OverviewText.text = sb.ToString();
-    }
-
-    private void RenderGreenhouseModulesAndCrops(GreenhouseSnapshot s, GreenhouseDiagnosticsReport r)
-    {
-        if (_widgets == null) return;
-        var sb = new StringBuilder(1280);
-
-        sb.AppendLine("<b><color=#52E0FA>ACTIVE VENUE CROP DEMAND</color></b>");
-        if (s.VenueCropDemands.Count == 0)
-        {
-            sb.AppendLine("  <color=#9FB9CC>No plant-based ingredients found on your active venue menus.</color>");
-        }
-        else
-        {
-            foreach (var d in s.VenueCropDemands)
-            {
-                string state = d.CurrentlyGrowingCount > 0
-                    ? $"<color=#64E6A0>Growing ({d.CurrentlyGrowingCount})</color>"
-                    : d.IsLowStockInAnyVenue
-                        ? "<color=#FF6B6B>LOW STOCK - NOT GROWING</color>"
-                        : "<color=#F4C95D>Not growing</color>";
-                sb.AppendLine($"  - <b>{Escape(d.CropName)}</b>: {state}  |  {d.UsedInDishesCount} dish(es) in {d.UsedInVenuesCount} venue(s)  |  GH stock: {d.StockInGreenhouse}");
-            }
-        }
-
-        sb.AppendLine();
-        sb.AppendLine($"<b><color=#52E0FA>INSTALLED MODULES ({s.Modules.Count})</color></b>");
-        if (s.Modules.Count == 0)
-        {
-            sb.AppendLine("  <color=#9FB9CC>No modules placed yet.</color>");
-        }
-        else
-        {
-            foreach (var m in s.Modules)
-            {
-                string crop = m.IsPlanted
-                    ? (m.ReadyForHarvest ? $"<color=#64E6A0>{Escape(m.PlantedCropName)} (READY)</color>" : $"{Escape(m.PlantedCropName)} ({m.GrowthProgress * 100:0}%)")
-                    : "<color=#F4C95D>EMPTY</color>";
-                string auto = $"AutoH:{(m.AutoHarvest ? "ON" : "off")} AutoP:{(m.AutoPlant ? "ON" : "off")}";
-                sb.AppendLine($"  - <b>{Escape(m.ModuleName)}</b>: {crop}  |  Spd:{m.GrowthSpeedPercent}%  Cond:{m.ConditionFactor * 100:0}%  Seeds:{m.AvailableSeeds}  [{auto}]");
-            }
-        }
-
-        if (s.Upgrades.Count > 0)
-        {
-            sb.AppendLine();
-            sb.AppendLine("<b><color=#52E0FA>GREENHOUSE UPGRADES</color></b>");
-            foreach (var u in s.Upgrades)
-            {
-                string st = u.IsOwned
-                    ? "<color=#64E6A0>[OWNED]</color>"
-                    : u.IsUnlocked
-                        ? $"<color=#F4C95D>[~{u.BuyPrice}c]</color>"
-                        : $"<color=#9FB9CC>[Lv.{u.RequiredFarmingLevel}]</color>";
-                sb.AppendLine($"  {st} <b>{Escape(u.Name)}</b>  <color=#9FB9CC>(Yield +{u.YieldBonus * 100:0}%, Speed +{u.GrowthSpeedBonus * 100:0}%)</color>");
-            }
-        }
-
-        _widgets.ReviewsText.text = sb.ToString();
     }
 
     private void RenderGreenhouseAiCachedState(GreenhouseDiagnosticsReport report)
@@ -888,15 +974,15 @@ public sealed class AnalystPanelController : IDisposable
         if (cached.Result.Success)
         {
             string status = stale
-                ? $"<color=#F4C95D>Cached (Outdated — greenhouse changed since Day {cached.GameDay})</color>"
-                : $"<color=#64E6A0>Cached (Up to date — {cached.Result.Provider}/{cached.Result.Model}, {cached.Result.ElapsedMilliseconds} ms)</color>";
+                ? $"<color={_theme.WarningHex}>Cached (Outdated — greenhouse changed since Day {cached.GameDay})</color>"
+                : $"<color={_theme.GoodHex}>Cached (Up to date — {cached.Result.Provider}/{cached.Result.Model}, {cached.Result.ElapsedMilliseconds / 1000.0:0.0}s)</color>";
             _widgets.AiCacheStatusText.text = status;
             _widgets.AiOutputText.text = FormatAiText(cached.Result.Content);
         }
         else
         {
-            _widgets.AiCacheStatusText.text = "<color=#FF6B6B>Last AI request failed</color>";
-            _widgets.AiOutputText.text = $"<color=#FF6B6B>{Escape(cached.Result.ErrorMessage)}</color>";
+            _widgets.AiCacheStatusText.text = $"<color={_theme.CriticalHex}>Last AI request failed</color>";
+            _widgets.AiOutputText.text = $"<color={_theme.CriticalHex}>{UiKit.Escape(cached.Result.ErrorMessage)}</color>";
         }
     }
 
@@ -905,7 +991,6 @@ public sealed class AnalystPanelController : IDisposable
         BuiltPrompt prompt,
         bool isGreenhouse,
         string targetId,
-        string targetLabel,
         Action<AiAnalysisResult> onCompleted)
     {
         if (_widgets == null) return;
@@ -964,13 +1049,9 @@ public sealed class AnalystPanelController : IDisposable
             }).ConfigureAwait(false);
 
             if (result.Success)
-            {
                 _log.LogInfo($"AI analysis succeeded ({result.Provider}/{result.Model}) in {result.ElapsedMilliseconds / 1000.0:0.0}s ({result.Content.Length} chars).");
-            }
             else
-            {
                 _log.LogWarning($"AI analysis failed ({result.Provider}/{result.Model}) after {result.ElapsedMilliseconds / 1000.0:0.0}s: {AiProviderConfig.SanitizeSecret(result.ErrorMessage, providerCfg.ApiKey)}");
-            }
 
             _mainThreadQueue.Enqueue(() =>
             {
@@ -993,29 +1074,21 @@ public sealed class AnalystPanelController : IDisposable
         int elapsedSec = Math.Max(0, (int)(Time.unscaledTime - _aiStartUnscaledTime));
         char spin = SpinnerFrames[(int)(Time.unscaledTime * 4f) % SpinnerFrames.Length];
 
-        string line = _aiStage switch
+        _widgets.AiCacheStatusText.text = _aiStage switch
         {
-            AiRequestStage.Streaming => $"<color=#64E6A0>[{spin}] Streaming {_aiTargetLabel} — {_aiChunks} chunk(s), {_aiChars} chars [{elapsedSec}s]</color>",
-            AiRequestStage.WaitingForFirstToken => $"<color=#52E0FA>[{spin}] Waiting for first token from {_aiTargetLabel} [{elapsedSec}s] (loading model / prompt eval...)</color>",
-            _ => $"<color=#52E0FA>[{spin}] {Escape(_aiStatusText)} [{elapsedSec}s]</color>"
+            AiRequestStage.Streaming => $"<color={_theme.GoodHex}>[{spin}] Streaming {_aiTargetLabel} — {_aiChunks} chunk(s), {_aiChars} chars [{elapsedSec}s]</color>",
+            AiRequestStage.WaitingForFirstToken => $"<color={_theme.AccentHex}>[{spin}] Waiting for first token from {_aiTargetLabel} [{elapsedSec}s] (loading model / prompt eval...)</color>",
+            _ => $"<color={_theme.AccentHex}>[{spin}] {UiKit.Escape(_aiStatusText)} [{elapsedSec}s]</color>"
         };
-
-        _widgets.AiCacheStatusText.text = line;
 
         if (_aiOutputDirty)
         {
             _aiOutputDirty = false;
-            if (!string.IsNullOrEmpty(_aiPartialText))
-            {
-                _widgets.AiOutputText.text = FormatAiText(_aiPartialText) + "\n<color=#52E0FA>...</color>";
-            }
-            else
-            {
-                _widgets.AiOutputText.text =
-                    $"<b><color=#52E0FA>Status:</color></b> {Escape(_aiStatusText)}\n" +
-                    $"<color=#9FB9CC>Elapsed: {elapsedSec}s  |  Timeout resets automatically once tokens start streaming.\n" +
-                    "You can click Cancel at any time or keep browsing Overview/Reviews while waiting.</color>";
-            }
+            _widgets.AiOutputText.text = !string.IsNullOrEmpty(_aiPartialText)
+                ? FormatAiText(_aiPartialText) + $"\n<color={_theme.AccentHex}>...</color>"
+                : $"<b><color={_theme.AccentHex}>Status:</color></b> {UiKit.Escape(_aiStatusText)}\n" +
+                  $"<color={_theme.MutedHex}>Elapsed: {elapsedSec}s  ·  Idle timeout resets on every streamed chunk.\n" +
+                  "You can click Cancel at any time or browse Overview/Reviews while waiting.</color>";
             RebuildActiveLayout();
         }
     }
@@ -1032,18 +1105,27 @@ public sealed class AnalystPanelController : IDisposable
 
         if (_greenhouseMode)
         {
-            RunGreenhouseAiAnalysis();
+            if (_currentGhSnapshot == null || _currentGhReport == null) return;
+            var cfg = _config.ToAiProviderConfig();
+            var ghReport = _currentGhReport;
+            var ghPrompt = GreenhousePromptBuilder.Build(_currentGhSnapshot, ghReport, cfg.ReportLanguage);
+            StartAiRequest(cfg, ghPrompt, isGreenhouse: true, ghReport.GreenhouseId, result =>
+            {
+                _ghAiCache[ghReport.GreenhouseId] = new CachedGreenhouseAi(ghReport.SnapshotFingerprint, ghReport.GameDay, result);
+                if (_greenhouseMode && _currentGhReport != null && string.Equals(_currentGhReport.GreenhouseId, ghReport.GreenhouseId, StringComparison.OrdinalIgnoreCase))
+                {
+                    RenderGreenhouseAiCachedState(_currentGhReport);
+                    RebuildActiveLayout();
+                }
+            });
             return;
         }
 
-        if (_currentSnapshot == null || _currentReport == null)
-            return;
-
+        if (_currentSnapshot == null || _currentReport == null) return;
         var providerCfg = _config.ToAiProviderConfig();
         var report = _currentReport;
         var prompt = PromptBuilder.Build(_currentSnapshot, report, providerCfg.ReportLanguage, providerCfg.MaxReviewsInPrompt);
-
-        StartAiRequest(providerCfg, prompt, isGreenhouse: false, report.VenueId, report.VenueName, result =>
+        StartAiRequest(providerCfg, prompt, isGreenhouse: false, report.VenueId, result =>
         {
             _cache.StoreAiResult(report, result);
             if (!_greenhouseMode && _currentReport != null && string.Equals(_currentReport.VenueId, report.VenueId, StringComparison.OrdinalIgnoreCase))
@@ -1054,50 +1136,25 @@ public sealed class AnalystPanelController : IDisposable
         });
     }
 
-    private void RunGreenhouseAiAnalysis()
+    private string FormatAiText(string raw)
     {
-        if (_currentGhSnapshot == null || _currentGhReport == null || _widgets == null)
-            return;
-
-        var providerCfg = _config.ToAiProviderConfig();
-        var ghReport = _currentGhReport;
-        var prompt = GreenhousePromptBuilder.Build(_currentGhSnapshot, ghReport, providerCfg.ReportLanguage);
-
-        StartAiRequest(providerCfg, prompt, isGreenhouse: true, ghReport.GreenhouseId, ghReport.GreenhouseName, result =>
-        {
-            _ghAiCache[ghReport.GreenhouseId] = new CachedGreenhouseAi(ghReport.SnapshotFingerprint, ghReport.GameDay, result);
-            if (_greenhouseMode && _currentGhReport != null && string.Equals(_currentGhReport.GreenhouseId, ghReport.GreenhouseId, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderGreenhouseAiCachedState(_currentGhReport);
-                RebuildActiveLayout();
-            }
-        });
-    }
-
-    private static string FormatAiText(string raw)
-    {
-        // Escape angle brackets before adding minimal TMP formatting for markdown bold/headings.
-        string safe = Escape(raw);
+        string safe = UiKit.Escape(raw);
         var lines = safe.Split('\n');
         var sb = new StringBuilder(safe.Length + 64);
+        string accentHex = _greenhouseMode ? UiKit.ToHex(_theme.GreenhouseAccent) : _theme.AccentHex;
+
         foreach (var line in lines)
         {
             string trimmed = line.TrimEnd();
             if (trimmed.StartsWith("### "))
-                sb.AppendLine($"<b><color=#52E0FA>{trimmed[4..]}</color></b>");
+                sb.AppendLine($"<b><color={accentHex}>{trimmed[4..]}</color></b>");
             else if (trimmed.StartsWith("## "))
-                sb.AppendLine($"<size=18><b><color=#52E0FA>{trimmed[3..]}</color></b></size>");
+                sb.AppendLine($"<size=17><b><color={accentHex}>{trimmed[3..]}</color></b></size>");
             else if (trimmed.StartsWith("# "))
-                sb.AppendLine($"<size=20><b><color=#52E0FA>{trimmed[2..]}</color></b></size>");
+                sb.AppendLine($"<size=19><b><color={accentHex}>{trimmed[2..]}</color></b></size>");
             else
                 sb.AppendLine(System.Text.RegularExpressions.Regex.Replace(trimmed, @"\*\*(.+?)\*\*", "<b>$1</b>"));
         }
         return sb.ToString();
-    }
-
-    private static string Escape(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return "";
-        return text.Replace("<", "\u2039").Replace(">", "\u203A");
     }
 }

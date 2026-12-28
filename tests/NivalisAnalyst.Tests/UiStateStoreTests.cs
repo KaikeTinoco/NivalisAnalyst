@@ -20,7 +20,10 @@ public class UiStateStoreTests
                 LastGreenhouseName = "Greenhouse 2B (Docks)",
                 OverviewScroll = 0.42f,
                 ReviewsScroll = 0.75f,
-                AiScroll = 0.15f
+                AiScroll = 0.15f,
+                ThemeName = "Emerald",
+                PanelOffsetX = 120f,
+                PanelOffsetY = -45f
             });
 
             var loaded = store.Load();
@@ -32,6 +35,9 @@ public class UiStateStoreTests
             Assert.Equal(0.42f, loaded.OverviewScroll, 2);
             Assert.Equal(0.75f, loaded.ReviewsScroll, 2);
             Assert.Equal(0.15f, loaded.AiScroll, 2);
+            Assert.Equal("Emerald", loaded.ThemeName);
+            Assert.Equal(120f, loaded.PanelOffsetX, 1);
+            Assert.Equal(-45f, loaded.PanelOffsetY, 1);
         }
         finally
         {

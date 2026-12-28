@@ -13,6 +13,9 @@ public sealed record UiStateSnapshot
     public float OverviewScroll { get; init; } = 1f;
     public float ReviewsScroll { get; init; } = 1f;
     public float AiScroll { get; init; } = 1f;
+    public string ThemeName { get; init; } = "Cyan";
+    public float PanelOffsetX { get; init; }
+    public float PanelOffsetY { get; init; }
 }
 
 public sealed class UiStateStore
@@ -51,7 +54,10 @@ public sealed class UiStateStore
                 ReviewsScroll = Math.Clamp(parsed.ReviewsScroll, 0f, 1f),
                 AiScroll = Math.Clamp(parsed.AiScroll, 0f, 1f),
                 LastVenueName = parsed.LastVenueName ?? "",
-                LastGreenhouseName = parsed.LastGreenhouseName ?? ""
+                LastGreenhouseName = parsed.LastGreenhouseName ?? "",
+                ThemeName = string.IsNullOrWhiteSpace(parsed.ThemeName) ? "Cyan" : parsed.ThemeName.Trim(),
+                PanelOffsetX = Math.Clamp(parsed.PanelOffsetX, -700f, 700f),
+                PanelOffsetY = Math.Clamp(parsed.PanelOffsetY, -420f, 420f)
             };
         }
         catch
@@ -80,7 +86,10 @@ public sealed class UiStateStore
                 ReviewsScroll = Math.Clamp(state.ReviewsScroll, 0f, 1f),
                 AiScroll = Math.Clamp(state.AiScroll, 0f, 1f),
                 LastVenueName = state.LastVenueName ?? "",
-                LastGreenhouseName = state.LastGreenhouseName ?? ""
+                LastGreenhouseName = state.LastGreenhouseName ?? "",
+                ThemeName = string.IsNullOrWhiteSpace(state.ThemeName) ? "Cyan" : state.ThemeName.Trim(),
+                PanelOffsetX = Math.Clamp(state.PanelOffsetX, -700f, 700f),
+                PanelOffsetY = Math.Clamp(state.PanelOffsetY, -420f, 420f)
             };
 
             string json = JsonSerializer.Serialize(normalized, JsonOptions);
