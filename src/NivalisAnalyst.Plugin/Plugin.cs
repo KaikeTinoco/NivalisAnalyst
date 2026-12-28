@@ -31,7 +31,8 @@ public sealed class Plugin : BasePlugin
         var ghCollector = new GreenhouseDataCollector(log, collector);
 
         var driver = AddComponent<AnalystDriver>();
-        _ = new AnalystPanelController(log, config, collector, ghCollector, driver.transform);
+        string uiStatePath = Path.Combine(Paths.ConfigPath, $"{PluginGuid}.ui-state.json");
+        _ = new AnalystPanelController(log, config, collector, ghCollector, driver.transform, uiStatePath);
 
         VenueWindowPatch.Initialize(log, config);
         GreenhouseConsolePatch.Initialize(log, config);

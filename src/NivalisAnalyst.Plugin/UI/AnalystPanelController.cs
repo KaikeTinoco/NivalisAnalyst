@@ -26,6 +26,7 @@ public sealed class AnalystPanelController : IDisposable
     private readonly ReportCache _cache = new();
     private readonly ConcurrentDictionary<string, CachedGreenhouseAi> _ghAiCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly AiClient _aiClient = new();
+    private readonly UiStateStore _uiStateStore;
 
     private readonly ManualLogSource _log;
     private readonly AnalystConfig _config;
@@ -35,6 +36,13 @@ public sealed class AnalystPanelController : IDisposable
     private AnalystPanelWidgets? _widgets;
 
     private bool _greenhouseMode;
+    private string _lastVenueName = "";
+    private string _lastGreenhouseName = "";
+    private float _pendingOverviewScroll = 1f;
+    private float _pendingReviewsScroll = 1f;
+    private float _pendingAiScroll = 1f;
+    private bool _restoreScrollOnNextOpen;
+
     private List<Venue> _venues = new();
     private List<Greenhouse> _greenhouses = new();
     private int _selectedIndex;
@@ -43,30 +51,56 @@ public sealed class AnalystPanelController : IDisposable
     private DiagnosticsReport? _currentReport;
     private GreenhouseSnapshot? _currentGhSnapshot;
     private GreenhouseDiagnosticsReport? _currentGhReport;
-    private int _activeTab; // 0=Overview, 1=Reviews, 2=AI
+    private int _activeTab; // 0=Overview, 1=Reviews/Modules, 2=AI
     private bool _isOpen;
     private bool _cursorWasVisible;
     private CursorLockMode _previousLockState;
     private CancellationTokenSource? _aiCts;
     private bool _aiBusy;
+    private bool _aiRunningForGreenhouse;
+    private string _aiTargetId = "";
+    private string _aiTargetLabel = "";
+    private AiRequestStage _aiStage = AiRequestStage.Connecting;
+    private string _aiStatusText = "";
+    private string _aiPartialText = "";
+    private int _aiChunks;
+    private int _aiChars;
+    private float _aiStartUnscaledTime;
+    private float _nextAiUiTick;
+    private bool _aiFirstTokenLogged;
+    private bool _aiOutputDirty;
     private bool _disposed;
     private bool _inputErrorLogged;
     private float _nextAutoRefreshTime;
     private string _lastUpdatedStamp = "";
     private const float AutoRefreshIntervalSeconds = 2.5f;
+    private static readonly char[] SpinnerFrames = { '|', '/', '-', '\\' };
 
     public AnalystPanelController(
         ManualLogSource log,
         AnalystConfig config,
         GameDataCollector collector,
         GreenhouseDataCollector ghCollector,
-        Transform uiRoot)
+        Transform uiRoot,
+        string uiStateFilePath)
     {
         _log = log;
         _config = config;
         _collector = collector;
         _ghCollector = ghCollector;
         _uiRoot = uiRoot;
+        _uiStateStore = new UiStateStore(uiStateFilePath);
+
+        var saved = _uiStateStore.Load();
+        _greenhouseMode = saved.GreenhouseMode;
+        _activeTab = saved.ActiveTab;
+        _lastVenueName = saved.LastVenueName;
+        _lastGreenhouseName = saved.LastGreenhouseName;
+        _pendingOverviewScroll = saved.OverviewScroll;
+        _pendingReviewsScroll = saved.ReviewsScroll;
+        _pendingAiScroll = saved.AiScroll;
+        _restoreScrollOnNextOpen = true;
+
         Instance = this;
     }
 
@@ -98,6 +132,7 @@ public sealed class AnalystPanelController : IDisposable
         AnalystPanelBuilder.BindClick(_widgets.AiAnalyzeButton, OnAiButtonClicked);
         _widgets.HintText.text = $"{_config.ToggleKey.Value} / Esc to close";
         UpdateModeChrome();
+        ApplyActiveTabVisuals();
         UpdateAiHeader();
     }
 
@@ -135,6 +170,12 @@ public sealed class AnalystPanelController : IDisposable
             if (!Cursor.visible) Cursor.visible = true;
             if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
 
+            if (_aiBusy && Time.unscaledTime >= _nextAiUiTick)
+            {
+                _nextAiUiTick = Time.unscaledTime + 0.3f;
+                RenderLiveAiProgress();
+            }
+
             if (Time.unscaledTime >= _nextAutoRefreshTime)
             {
                 _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
@@ -151,7 +192,7 @@ public sealed class AnalystPanelController : IDisposable
             if (toggleKey != Key.None && kb[toggleKey]?.wasPressedThisFrame == true)
             {
                 if (_isOpen) Close();
-                else OpenForVenue(null);
+                else OpenRemembered();
             }
             else if (_isOpen && kb.escapeKey?.wasPressedThisFrame == true)
             {
@@ -168,6 +209,14 @@ public sealed class AnalystPanelController : IDisposable
         }
     }
 
+    public void OpenRemembered()
+    {
+        if (_greenhouseMode)
+            OpenForGreenhouse(null);
+        else
+            OpenForVenue(null);
+    }
+
     public void OpenForVenue(Venue? preferredVenue)
     {
         EnsureUi();
@@ -175,10 +224,11 @@ public sealed class AnalystPanelController : IDisposable
 
         _greenhouseMode = false;
         UpdateModeChrome();
+        ApplyActiveTabVisuals();
         EnsureOpenCursor();
 
         _venues = _collector.GetPlayerVenues();
-        var targetVenue = preferredVenue ?? VenueWindowPatch.LastSelectedVenue;
+        var targetVenue = preferredVenue ?? FindVenueByName(_lastVenueName) ?? VenueWindowPatch.LastSelectedVenue;
         if (targetVenue != null && _venues.Count > 0)
         {
             int idx = _venues.FindIndex(v => v != null && v.Pointer == targetVenue.Pointer);
@@ -189,8 +239,10 @@ public sealed class AnalystPanelController : IDisposable
 
         _widgets.RootCanvas.SetActive(true);
         _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
-        _log.LogInfo($"Panel opened [Venues] (preferred={(preferredVenue != null ? preferredVenue.EntryName : "hotkey")}, venues={_venues.Count}).");
+        _log.LogInfo($"Panel opened [Venues, tab={_activeTab}] (preferred={(preferredVenue != null ? preferredVenue.EntryName : "remembered")}, venues={_venues.Count}).");
         RefreshCurrentVenue(manual: true);
+        RestorePendingScrollsIfNeeded();
+        PersistUiState();
     }
 
     public void OpenForGreenhouse(Greenhouse? preferredGreenhouse)
@@ -200,10 +252,11 @@ public sealed class AnalystPanelController : IDisposable
 
         _greenhouseMode = true;
         UpdateModeChrome();
+        ApplyActiveTabVisuals();
         EnsureOpenCursor();
 
         _greenhouses = _ghCollector.GetPlayerGreenhouses();
-        var targetGh = preferredGreenhouse ?? GreenhouseConsolePatch.LastSelectedGreenhouse;
+        var targetGh = preferredGreenhouse ?? FindGreenhouseByName(_lastGreenhouseName) ?? GreenhouseConsolePatch.LastSelectedGreenhouse;
         if (targetGh != null && _greenhouses.Count > 0)
         {
             int idx = _greenhouses.FindIndex(g => g != null && g.Pointer == targetGh.Pointer);
@@ -214,8 +267,75 @@ public sealed class AnalystPanelController : IDisposable
 
         _widgets.RootCanvas.SetActive(true);
         _nextAutoRefreshTime = Time.unscaledTime + AutoRefreshIntervalSeconds;
-        _log.LogInfo($"Panel opened [Greenhouse] (greenhouses={_greenhouses.Count}).");
+        _log.LogInfo($"Panel opened [Greenhouse, tab={_activeTab}] (greenhouses={_greenhouses.Count}).");
         RefreshCurrentGreenhouse(manual: true);
+        RestorePendingScrollsIfNeeded();
+        PersistUiState();
+    }
+
+    private Venue? FindVenueByName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        return _venues.FirstOrDefault(v =>
+        {
+            if (v == null) return false;
+            try { return string.Equals(v.EntryName, name, StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        });
+    }
+
+    private Greenhouse? FindGreenhouseByName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        return _greenhouses.FirstOrDefault(g =>
+        {
+            if (g?.RuntimeData == null) return false;
+            try { return string.Equals(g.RuntimeData.GetNameWithDistrict(), name, StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        });
+    }
+
+    private void RestorePendingScrollsIfNeeded()
+    {
+        if (!_restoreScrollOnNextOpen || _widgets == null) return;
+        _restoreScrollOnNextOpen = false;
+        try
+        {
+            _widgets.OverviewScrollRect.verticalNormalizedPosition = _pendingOverviewScroll;
+            _widgets.ReviewsScrollRect.verticalNormalizedPosition = _pendingReviewsScroll;
+            _widgets.AiScrollRect.verticalNormalizedPosition = _pendingAiScroll;
+        }
+        catch { }
+    }
+
+    private void PersistUiState()
+    {
+        if (_currentSnapshot != null && !string.IsNullOrWhiteSpace(_currentSnapshot.VenueName))
+            _lastVenueName = _currentSnapshot.VenueName;
+        if (_currentGhSnapshot != null && !string.IsNullOrWhiteSpace(_currentGhSnapshot.GreenhouseName))
+            _lastGreenhouseName = _currentGhSnapshot.GreenhouseName;
+
+        if (_widgets != null)
+        {
+            try
+            {
+                _pendingOverviewScroll = _widgets.OverviewScrollRect.verticalNormalizedPosition;
+                _pendingReviewsScroll = _widgets.ReviewsScrollRect.verticalNormalizedPosition;
+                _pendingAiScroll = _widgets.AiScrollRect.verticalNormalizedPosition;
+            }
+            catch { }
+        }
+
+        _uiStateStore.Save(new UiStateSnapshot
+        {
+            GreenhouseMode = _greenhouseMode,
+            ActiveTab = _activeTab,
+            LastVenueName = _lastVenueName,
+            LastGreenhouseName = _lastGreenhouseName,
+            OverviewScroll = _pendingOverviewScroll,
+            ReviewsScroll = _pendingReviewsScroll,
+            AiScroll = _pendingAiScroll
+        });
     }
 
     private void EnsureOpenCursor()
@@ -234,6 +354,7 @@ public sealed class AnalystPanelController : IDisposable
         _greenhouseMode = greenhouseMode;
         UpdateModeChrome();
         RefreshCurrent(manual: true);
+        PersistUiState();
     }
 
     private void UpdateModeChrome()
@@ -247,6 +368,8 @@ public sealed class AnalystPanelController : IDisposable
     public void Close()
     {
         if (!_isOpen) return;
+        PersistUiState();
+        _restoreScrollOnNextOpen = true;
         _isOpen = false;
         _widgets?.RootCanvas.SetActive(false);
         Cursor.visible = _cursorWasVisible;
@@ -261,12 +384,14 @@ public sealed class AnalystPanelController : IDisposable
             if (_greenhouses.Count == 0) return;
             _selectedGhIndex = (_selectedGhIndex + delta + _greenhouses.Count) % _greenhouses.Count;
             RefreshCurrentGreenhouse(manual: true);
+            PersistUiState();
             return;
         }
 
         if (_venues.Count == 0) return;
         _selectedIndex = (_selectedIndex + delta + _venues.Count) % _venues.Count;
         RefreshCurrentVenue(manual: true);
+        PersistUiState();
     }
 
     private void RefreshCurrent(bool manual)
@@ -277,16 +402,21 @@ public sealed class AnalystPanelController : IDisposable
 
     private void SelectTab(int tab)
     {
+        _activeTab = Math.Clamp(tab, 0, 2);
+        ApplyActiveTabVisuals();
+        PersistUiState();
+    }
+
+    private void ApplyActiveTabVisuals()
+    {
         if (_widgets == null) return;
-        _activeTab = tab;
+        _widgets.OverviewView.SetActive(_activeTab == 0);
+        _widgets.ReviewsView.SetActive(_activeTab == 1);
+        _widgets.AiView.SetActive(_activeTab == 2);
 
-        _widgets.OverviewView.SetActive(tab == 0);
-        _widgets.ReviewsView.SetActive(tab == 1);
-        _widgets.AiView.SetActive(tab == 2);
-
-        _widgets.TabOverviewBg.color = tab == 0 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
-        _widgets.TabReviewsBg.color = tab == 1 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
-        _widgets.TabAiBg.color = tab == 2 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
+        _widgets.TabOverviewBg.color = _activeTab == 0 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
+        _widgets.TabReviewsBg.color = _activeTab == 1 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
+        _widgets.TabAiBg.color = _activeTab == 2 ? AnalystPanelBuilder.BgTabActive : AnalystPanelBuilder.BgTabIdle;
     }
 
     private void RefreshCurrentVenue(bool manual)
@@ -504,6 +634,12 @@ public sealed class AnalystPanelController : IDisposable
     {
         if (_widgets == null) return;
         UpdateAiHeader();
+
+        if (_aiBusy && !_aiRunningForGreenhouse && string.Equals(_aiTargetId, report.VenueId, StringComparison.OrdinalIgnoreCase))
+        {
+            RenderLiveAiProgress();
+            return;
+        }
 
         var cached = _cache.Get(report.VenueId);
         if (cached?.AiResult == null)
@@ -732,6 +868,12 @@ public sealed class AnalystPanelController : IDisposable
         if (_widgets == null) return;
         UpdateAiHeader();
 
+        if (_aiBusy && _aiRunningForGreenhouse && string.Equals(_aiTargetId, report.GreenhouseId, StringComparison.OrdinalIgnoreCase))
+        {
+            RenderLiveAiProgress();
+            return;
+        }
+
         if (!_ghAiCache.TryGetValue(report.GreenhouseId, out var cached))
         {
             _widgets.AiCacheStatusText.text = "No cached AI Greenhouse report yet. Click 'Analyze with AI'.";
@@ -758,6 +900,126 @@ public sealed class AnalystPanelController : IDisposable
         }
     }
 
+    private void StartAiRequest(
+        AiProviderConfig providerCfg,
+        BuiltPrompt prompt,
+        bool isGreenhouse,
+        string targetId,
+        string targetLabel,
+        Action<AiAnalysisResult> onCompleted)
+    {
+        if (_widgets == null) return;
+
+        string model = string.IsNullOrWhiteSpace(providerCfg.Model)
+            ? AiProviderConfig.DefaultModelForPreset(providerCfg.Preset)
+            : providerCfg.Model.Trim();
+
+        _aiBusy = true;
+        _aiRunningForGreenhouse = isGreenhouse;
+        _aiTargetId = targetId;
+        _aiTargetLabel = $"{providerCfg.Preset}/{model}";
+        _aiStage = AiRequestStage.Connecting;
+        _aiStatusText = $"Connecting to {_aiTargetLabel}...";
+        _aiPartialText = "";
+        _aiChunks = 0;
+        _aiChars = 0;
+        _aiStartUnscaledTime = Time.unscaledTime;
+        _nextAiUiTick = Time.unscaledTime + 0.1f;
+        _aiFirstTokenLogged = false;
+        _aiOutputDirty = true;
+
+        _widgets.AiAnalyzeButtonLabel.text = "Cancel";
+        RenderLiveAiProgress();
+        _log.LogInfo($"AI request started ({(isGreenhouse ? "Greenhouse" : "Venue")}: {targetId}, {_aiTargetLabel}, timeout={providerCfg.TimeoutSeconds}s).");
+
+        _aiCts?.Dispose();
+        _aiCts = new CancellationTokenSource();
+        var token = _aiCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            var result = await _aiClient.AnalyzeAsync(providerCfg, prompt, token, update =>
+            {
+                _mainThreadQueue.Enqueue(() =>
+                {
+                    if (!_aiBusy) return;
+                    _aiStage = update.Stage;
+                    _aiStatusText = update.StatusText;
+                    if (update.ChunksReceived > 0)
+                    {
+                        _aiChunks = update.ChunksReceived;
+                        _aiChars = update.CharactersReceived;
+                    }
+                    if (!string.IsNullOrEmpty(update.PartialContent))
+                    {
+                        if (!_aiFirstTokenLogged)
+                        {
+                            _aiFirstTokenLogged = true;
+                            _log.LogInfo($"AI first token received in {update.ElapsedMs / 1000.0:0.0}s ({_aiTargetLabel}).");
+                        }
+                        _aiPartialText = update.PartialContent;
+                        _aiOutputDirty = true;
+                    }
+                });
+            }).ConfigureAwait(false);
+
+            if (result.Success)
+            {
+                _log.LogInfo($"AI analysis succeeded ({result.Provider}/{result.Model}) in {result.ElapsedMilliseconds / 1000.0:0.0}s ({result.Content.Length} chars).");
+            }
+            else
+            {
+                _log.LogWarning($"AI analysis failed ({result.Provider}/{result.Model}) after {result.ElapsedMilliseconds / 1000.0:0.0}s: {AiProviderConfig.SanitizeSecret(result.ErrorMessage, providerCfg.ApiKey)}");
+            }
+
+            _mainThreadQueue.Enqueue(() =>
+            {
+                _aiBusy = false;
+                _aiPartialText = "";
+                if (_widgets != null) _widgets.AiAnalyzeButtonLabel.text = "Analyze with AI";
+                onCompleted(result);
+            });
+        }, token);
+    }
+
+    private void RenderLiveAiProgress()
+    {
+        if (_widgets == null || !_aiBusy) return;
+
+        bool viewingTarget = _greenhouseMode == _aiRunningForGreenhouse &&
+                             string.Equals(_aiTargetId, _greenhouseMode ? _currentGhReport?.GreenhouseId : _currentReport?.VenueId, StringComparison.OrdinalIgnoreCase);
+        if (!viewingTarget) return;
+
+        int elapsedSec = Math.Max(0, (int)(Time.unscaledTime - _aiStartUnscaledTime));
+        char spin = SpinnerFrames[(int)(Time.unscaledTime * 4f) % SpinnerFrames.Length];
+
+        string line = _aiStage switch
+        {
+            AiRequestStage.Streaming => $"<color=#64E6A0>[{spin}] Streaming {_aiTargetLabel} — {_aiChunks} chunk(s), {_aiChars} chars [{elapsedSec}s]</color>",
+            AiRequestStage.WaitingForFirstToken => $"<color=#52E0FA>[{spin}] Waiting for first token from {_aiTargetLabel} [{elapsedSec}s] (loading model / prompt eval...)</color>",
+            _ => $"<color=#52E0FA>[{spin}] {Escape(_aiStatusText)} [{elapsedSec}s]</color>"
+        };
+
+        _widgets.AiCacheStatusText.text = line;
+
+        if (_aiOutputDirty)
+        {
+            _aiOutputDirty = false;
+            if (!string.IsNullOrEmpty(_aiPartialText))
+            {
+                _widgets.AiOutputText.text = FormatAiText(_aiPartialText) + "\n<color=#52E0FA>...</color>";
+            }
+            else
+            {
+                _widgets.AiOutputText.text =
+                    $"<b><color=#52E0FA>Status:</color></b> {Escape(_aiStatusText)}\n" +
+                    $"<color=#9FB9CC>Elapsed: {elapsedSec}s  |  Timeout resets automatically once tokens start streaming.\n" +
+                    "You can click Cancel at any time or keep browsing Overview/Reviews while waiting.</color>";
+            }
+            RebuildActiveLayout();
+        }
+    }
+
     private void OnAiButtonClicked()
     {
         if (_aiBusy)
@@ -778,43 +1040,18 @@ public sealed class AnalystPanelController : IDisposable
             return;
 
         var providerCfg = _config.ToAiProviderConfig();
-        var snapshot = _currentSnapshot;
         var report = _currentReport;
-        var prompt = PromptBuilder.Build(snapshot, report, providerCfg.ReportLanguage, providerCfg.MaxReviewsInPrompt);
-        var model = providerCfg.Model;
+        var prompt = PromptBuilder.Build(_currentSnapshot, report, providerCfg.ReportLanguage, providerCfg.MaxReviewsInPrompt);
 
-        _aiBusy = true;
-        _widgets.AiAnalyzeButtonLabel.text = "Cancel";
-        _widgets.AiCacheStatusText.text = $"<color=#52E0FA>Analyzing with {providerCfg.Preset} ({model})...</color>";
-        _widgets.AiOutputText.text = "Sending compact venue snapshot to AI provider...\n\nGame remains responsive while waiting.";
-
-        _aiCts?.Dispose();
-        _aiCts = new CancellationTokenSource();
-        var token = _aiCts.Token;
-
-        _ = Task.Run(async () =>
+        StartAiRequest(providerCfg, prompt, isGreenhouse: false, report.VenueId, report.VenueName, result =>
         {
-            var result = await _aiClient.AnalyzeAsync(providerCfg, prompt, token).ConfigureAwait(false);
-            if (!result.Success)
+            _cache.StoreAiResult(report, result);
+            if (!_greenhouseMode && _currentReport != null && string.Equals(_currentReport.VenueId, report.VenueId, StringComparison.OrdinalIgnoreCase))
             {
-                _log.LogWarning($"AI analysis failed ({result.Provider}/{result.Model}): {AiProviderConfig.SanitizeSecret(result.ErrorMessage, providerCfg.ApiKey)}");
+                RenderAiCachedState(_currentReport);
+                RebuildActiveLayout();
             }
-            else if (_config.DebugLog.Value)
-            {
-                _log.LogInfo($"AI analysis succeeded ({result.Provider}/{result.Model}) in {result.ElapsedMilliseconds} ms.");
-            }
-
-            _mainThreadQueue.Enqueue(() =>
-            {
-                _aiBusy = false;
-                if (_widgets != null) _widgets.AiAnalyzeButtonLabel.text = "Analyze with AI";
-                _cache.StoreAiResult(report, result);
-                if (!_greenhouseMode && _currentReport != null && string.Equals(_currentReport.VenueId, report.VenueId, StringComparison.OrdinalIgnoreCase))
-                {
-                    RenderAiCachedState(_currentReport);
-                }
-            });
-        }, token);
+        });
     }
 
     private void RunGreenhouseAiAnalysis()
@@ -823,39 +1060,18 @@ public sealed class AnalystPanelController : IDisposable
             return;
 
         var providerCfg = _config.ToAiProviderConfig();
-        var ghSnapshot = _currentGhSnapshot;
         var ghReport = _currentGhReport;
-        var prompt = GreenhousePromptBuilder.Build(ghSnapshot, ghReport, providerCfg.ReportLanguage);
-        var model = providerCfg.Model;
+        var prompt = GreenhousePromptBuilder.Build(_currentGhSnapshot, ghReport, providerCfg.ReportLanguage);
 
-        _aiBusy = true;
-        _widgets.AiAnalyzeButtonLabel.text = "Cancel";
-        _widgets.AiCacheStatusText.text = $"<color=#64E6A0>Analyzing Greenhouse with {providerCfg.Preset} ({model})...</color>";
-        _widgets.AiOutputText.text = "Sending compact greenhouse + venue demand snapshot to AI provider...\n\nGame remains responsive while waiting.";
-
-        _aiCts?.Dispose();
-        _aiCts = new CancellationTokenSource();
-        var token = _aiCts.Token;
-
-        _ = Task.Run(async () =>
+        StartAiRequest(providerCfg, prompt, isGreenhouse: true, ghReport.GreenhouseId, ghReport.GreenhouseName, result =>
         {
-            var result = await _aiClient.AnalyzeAsync(providerCfg, prompt, token).ConfigureAwait(false);
-            if (!result.Success)
+            _ghAiCache[ghReport.GreenhouseId] = new CachedGreenhouseAi(ghReport.SnapshotFingerprint, ghReport.GameDay, result);
+            if (_greenhouseMode && _currentGhReport != null && string.Equals(_currentGhReport.GreenhouseId, ghReport.GreenhouseId, StringComparison.OrdinalIgnoreCase))
             {
-                _log.LogWarning($"Greenhouse AI analysis failed ({result.Provider}/{result.Model}): {AiProviderConfig.SanitizeSecret(result.ErrorMessage, providerCfg.ApiKey)}");
+                RenderGreenhouseAiCachedState(_currentGhReport);
+                RebuildActiveLayout();
             }
-
-            _mainThreadQueue.Enqueue(() =>
-            {
-                _aiBusy = false;
-                if (_widgets != null) _widgets.AiAnalyzeButtonLabel.text = "Analyze with AI";
-                _ghAiCache[ghReport.GreenhouseId] = new CachedGreenhouseAi(ghReport.SnapshotFingerprint, ghReport.GameDay, result);
-                if (_greenhouseMode && _currentGhReport != null && string.Equals(_currentGhReport.GreenhouseId, ghReport.GreenhouseId, StringComparison.OrdinalIgnoreCase))
-                {
-                    RenderGreenhouseAiCachedState(_currentGhReport);
-                }
-            });
-        }, token);
+        });
     }
 
     private static string FormatAiText(string raw)

@@ -22,7 +22,7 @@ public sealed class AiProviderConfig
     public string OllamaKeepAlive { get; set; } = "0";
     public string CustomEndpointUrl { get; set; } = "";
     public string ApiKey { get; set; } = "";
-    public int TimeoutSeconds { get; set; } = 90;
+    public int TimeoutSeconds { get; set; } = 180;
     public int MaxTokens { get; set; } = 900;
     public float Temperature { get; set; } = 0.3f;
     public string ReportLanguage { get; set; } = "pt-BR";

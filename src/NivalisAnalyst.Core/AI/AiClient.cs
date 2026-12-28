@@ -6,6 +6,24 @@ using System.Text.Json.Nodes;
 
 namespace NivalisAnalyst.Core.AI;
 
+public enum AiRequestStage
+{
+    Connecting,
+    WaitingForFirstToken,
+    Streaming,
+    Completed,
+    Failed,
+    Cancelled
+}
+
+public sealed record AiProgressUpdate(
+    AiRequestStage Stage,
+    long ElapsedMs,
+    int ChunksReceived,
+    int CharactersReceived,
+    string PartialContent,
+    string StatusText);
+
 public sealed record AiAnalysisResult
 {
     public bool Success { get; init; }
@@ -24,22 +42,17 @@ public sealed class AiClient : IDisposable
 
     public AiClient(HttpMessageHandler? handler = null)
     {
-        if (handler != null)
-        {
-            _http = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
-            _ownsHttp = true;
-        }
-        else
-        {
-            _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-            _ownsHttp = true;
-        }
+        _http = handler != null
+            ? new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }
+            : new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _ownsHttp = true;
     }
 
     public async Task<AiAnalysisResult> AnalyzeAsync(
         AiProviderConfig config,
         BuiltPrompt prompt,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<AiProgressUpdate>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(prompt);
@@ -52,8 +65,9 @@ public sealed class AiClient : IDisposable
         if (config.Preset is AiProviderPreset.Gemini or AiProviderPreset.OpenRouter or AiProviderPreset.OpenAI
             && string.IsNullOrWhiteSpace(config.ApiKey))
         {
-            return Failure(config.Preset, model,
-                $"API key is required for {config.Preset}. Set it in BepInEx/config/com.kaikdev.nivalis.analyst.cfg or switch to Ollama.", sw);
+            string msg = $"API key is required for {config.Preset}. Set it in BepInEx/config/com.kaikdev.nivalis.analyst.cfg or switch to Ollama.";
+            Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", msg);
+            return Failure(config.Preset, model, msg, sw);
         }
 
         string endpoint;
@@ -63,40 +77,62 @@ public sealed class AiClient : IDisposable
         }
         catch (Exception ex)
         {
-            return Failure(config.Preset, model, AiProviderConfig.SanitizeSecret(ex.Message, config.ApiKey), sw);
+            string msg = AiProviderConfig.SanitizeSecret(ex.Message, config.ApiKey);
+            Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", msg);
+            return Failure(config.Preset, model, msg, sw);
         }
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        int timeoutSeconds = Math.Clamp(config.TimeoutSeconds, 10, 300);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        int idleTimeoutSeconds = Math.Clamp(config.TimeoutSeconds, 15, 600);
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        idleCts.CancelAfter(TimeSpan.FromSeconds(idleTimeoutSeconds));
+
+        var currentStage = AiRequestStage.Connecting;
 
         try
         {
+            Emit(onProgress, AiRequestStage.Connecting, sw.ElapsedMilliseconds, 0, 0, "",
+                $"Connecting to {config.Preset} ({model})...");
+
             using var request = config.Preset == AiProviderPreset.Ollama
                 ? BuildOllamaRequest(endpoint, model, config, prompt)
                 : BuildOpenAiCompatibleRequest(endpoint, model, config, prompt);
 
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeoutCts.Token)
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idleCts.Token)
                 .ConfigureAwait(false);
-
-            string body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                string friendly = FormatHttpError(response.StatusCode, config, model, body);
+                string errBody = await response.Content.ReadAsStringAsync(idleCts.Token).ConfigureAwait(false);
+                string friendly = FormatHttpError(response.StatusCode, config, model, errBody);
+                Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", friendly);
                 return Failure(config.Preset, model, friendly, sw);
             }
 
-            string text = config.Preset == AiProviderPreset.Ollama
-                ? ExtractOllamaContent(body)
-                : ExtractOpenAiContent(body);
+            currentStage = AiRequestStage.WaitingForFirstToken;
+            Emit(onProgress, AiRequestStage.WaitingForFirstToken, sw.ElapsedMilliseconds, 0, 0, "",
+                config.Preset == AiProviderPreset.Ollama
+                    ? $"Waiting for first token (Ollama may be loading {model} into VRAM)..."
+                    : $"Waiting for first token from {config.Preset} ({model})...");
 
+            // Reset idle timeout now that headers arrived.
+            idleCts.CancelAfter(TimeSpan.FromSeconds(idleTimeoutSeconds));
+
+            string text = config.Preset == AiProviderPreset.Ollama
+                ? await ReadOllamaStreamOrJsonAsync(response, idleCts, idleTimeoutSeconds, sw, onProgress, stage => currentStage = stage).ConfigureAwait(false)
+                : await ReadOpenAiStreamOrJsonAsync(response, idleCts, idleTimeoutSeconds, sw, onProgress, stage => currentStage = stage).ConfigureAwait(false);
+
+            text = StripThinkBlocks(text);
             if (string.IsNullOrWhiteSpace(text))
             {
-                return Failure(config.Preset, model, "The AI provider returned an empty response.", sw);
+                const string emptyMsg = "The AI provider returned an empty response.";
+                Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", emptyMsg);
+                return Failure(config.Preset, model, emptyMsg, sw);
             }
 
             sw.Stop();
+            Emit(onProgress, AiRequestStage.Completed, sw.ElapsedMilliseconds, 0, text.Length, text,
+                $"Completed in {sw.ElapsedMilliseconds / 1000.0:0.0}s ({text.Length} chars).");
+
             return new AiAnalysisResult
             {
                 Success = true,
@@ -108,25 +144,173 @@ public sealed class AiClient : IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Failure(config.Preset, model, "Analysis cancelled by user.", sw);
+            const string cancelMsg = "Analysis cancelled by user.";
+            Emit(onProgress, AiRequestStage.Cancelled, sw.ElapsedMilliseconds, 0, 0, "", cancelMsg);
+            return Failure(config.Preset, model, cancelMsg, sw);
         }
         catch (OperationCanceledException)
         {
-            return Failure(config.Preset, model,
-                $"Request timed out after {timeoutSeconds}s ({config.Preset} / {model}). Try a smaller model or increase TimeoutSeconds.", sw);
+            string stageNote = currentStage == AiRequestStage.WaitingForFirstToken
+                ? "waiting for first token (model may still be loading into VRAM/RAM)"
+                : currentStage == AiRequestStage.Streaming
+                    ? "between streamed chunks"
+                    : "connecting to provider";
+
+            string msg = $"Timed out {stageNote} after {idleTimeoutSeconds}s ({config.Preset} / {model}). Try a smaller model or increase TimeoutSeconds.";
+            Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", msg);
+            return Failure(config.Preset, model, msg, sw);
         }
         catch (HttpRequestException ex)
         {
             string msg = config.Preset == AiProviderPreset.Ollama
                 ? $"Could not reach Ollama at {config.OllamaBaseUrl}. Make sure Ollama is running and the model '{model}' is pulled."
                 : $"Network error calling {config.Preset}: {AiProviderConfig.SanitizeSecret(ex.Message, config.ApiKey)}";
+            Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", msg);
             return Failure(config.Preset, model, msg, sw);
         }
         catch (Exception ex)
         {
-            return Failure(config.Preset, model,
-                $"Unexpected error: {AiProviderConfig.SanitizeSecret(ex.Message, config.ApiKey)}", sw);
+            string msg = $"Unexpected error: {AiProviderConfig.SanitizeSecret(ex.Message, config.ApiKey)}";
+            Emit(onProgress, AiRequestStage.Failed, sw.ElapsedMilliseconds, 0, 0, "", msg);
+            return Failure(config.Preset, model, msg, sw);
         }
+    }
+
+    private static async Task<string> ReadOllamaStreamOrJsonAsync(
+        HttpResponseMessage response,
+        CancellationTokenSource idleCts,
+        int idleTimeoutSeconds,
+        System.Diagnostics.Stopwatch sw,
+        Action<AiProgressUpdate>? onProgress,
+        Action<AiRequestStage> setStage)
+    {
+        using var stream = await response.Content.ReadAsStreamAsync(idleCts.Token).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+
+        var buffer = new StringBuilder(1024);
+        int chunks = 0;
+        string? line;
+
+        while ((line = await reader.ReadLineAsync().WaitAsync(idleCts.Token).ConfigureAwait(false)) != null)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+
+            idleCts.CancelAfter(TimeSpan.FromSeconds(idleTimeoutSeconds));
+
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+
+            string piece = "";
+            if (root.TryGetProperty("message", out var msg) &&
+                msg.TryGetProperty("content", out var content) &&
+                content.ValueKind == JsonValueKind.String)
+            {
+                piece = content.GetString() ?? "";
+            }
+            else if (root.TryGetProperty("response", out var resp) && resp.ValueKind == JsonValueKind.String)
+            {
+                piece = resp.GetString() ?? "";
+            }
+
+            if (piece.Length > 0)
+            {
+                chunks++;
+                buffer.Append(piece);
+                setStage(AiRequestStage.Streaming);
+                string partial = StripThinkBlocks(buffer.ToString());
+                Emit(onProgress, AiRequestStage.Streaming, sw.ElapsedMilliseconds, chunks, buffer.Length, partial,
+                    $"Streaming... {chunks} chunk(s), {buffer.Length} chars");
+            }
+
+            if (root.TryGetProperty("done", out var done) && done.ValueKind == JsonValueKind.True)
+                break;
+        }
+
+        return buffer.ToString();
+    }
+
+    private static async Task<string> ReadOpenAiStreamOrJsonAsync(
+        HttpResponseMessage response,
+        CancellationTokenSource idleCts,
+        int idleTimeoutSeconds,
+        System.Diagnostics.Stopwatch sw,
+        Action<AiProgressUpdate>? onProgress,
+        Action<AiRequestStage> setStage)
+    {
+        string? mediaType = response.Content.Headers.ContentType?.MediaType;
+        bool isSse = string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+
+        if (!isSse)
+        {
+            string body = await response.Content.ReadAsStringAsync(idleCts.Token).ConfigureAwait(false);
+            if (!body.TrimStart().StartsWith("data:", StringComparison.Ordinal))
+            {
+                return ExtractOpenAiContent(body);
+            }
+
+            return ParseSsePayload(body, sw, onProgress, setStage);
+        }
+
+        using var stream = await response.Content.ReadAsStreamAsync(idleCts.Token).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+
+        var buffer = new StringBuilder(1024);
+        int chunks = 0;
+        string? line;
+
+        while ((line = await reader.ReadLineAsync().WaitAsync(idleCts.Token).ConfigureAwait(false)) != null)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+
+            idleCts.CancelAfter(TimeSpan.FromSeconds(idleTimeoutSeconds));
+
+            string data = line[5..].Trim();
+            if (string.Equals(data, "[DONE]", StringComparison.Ordinal))
+                break;
+
+            string piece = ExtractOpenAiDeltaContent(data);
+            if (piece.Length > 0)
+            {
+                chunks++;
+                buffer.Append(piece);
+                setStage(AiRequestStage.Streaming);
+                string partial = StripThinkBlocks(buffer.ToString());
+                Emit(onProgress, AiRequestStage.Streaming, sw.ElapsedMilliseconds, chunks, buffer.Length, partial,
+                    $"Streaming... {chunks} chunk(s), {buffer.Length} chars");
+            }
+        }
+
+        return buffer.ToString();
+    }
+
+    private static string ParseSsePayload(
+        string body,
+        System.Diagnostics.Stopwatch sw,
+        Action<AiProgressUpdate>? onProgress,
+        Action<AiRequestStage> setStage)
+    {
+        var buffer = new StringBuilder(1024);
+        int chunks = 0;
+        foreach (var rawLine in body.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            string data = line[5..].Trim();
+            if (string.Equals(data, "[DONE]", StringComparison.Ordinal)) break;
+
+            string piece = ExtractOpenAiDeltaContent(data);
+            if (piece.Length > 0)
+            {
+                chunks++;
+                buffer.Append(piece);
+                setStage(AiRequestStage.Streaming);
+                Emit(onProgress, AiRequestStage.Streaming, sw.ElapsedMilliseconds, chunks, buffer.Length,
+                    StripThinkBlocks(buffer.ToString()),
+                    $"Streaming... {chunks} chunk(s), {buffer.Length} chars");
+            }
+        }
+        return buffer.ToString();
     }
 
     private static HttpRequestMessage BuildOllamaRequest(
@@ -138,7 +322,7 @@ public sealed class AiClient : IDisposable
         var payload = new JsonObject
         {
             ["model"] = model,
-            ["stream"] = false,
+            ["stream"] = true,
             ["messages"] = new JsonArray
             {
                 new JsonObject { ["role"] = "system", ["content"] = prompt.SystemPrompt },
@@ -172,6 +356,7 @@ public sealed class AiClient : IDisposable
         var payload = new JsonObject
         {
             ["model"] = model,
+            ["stream"] = true,
             ["temperature"] = config.Temperature,
             ["max_tokens"] = Math.Clamp(config.MaxTokens, 128, 4096),
             ["messages"] = new JsonArray
@@ -199,25 +384,6 @@ public sealed class AiClient : IDisposable
         return req;
     }
 
-    private static string ExtractOllamaContent(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        if (root.TryGetProperty("message", out var msg) &&
-            msg.TryGetProperty("content", out var content) &&
-            content.ValueKind == JsonValueKind.String)
-        {
-            return StripThinkBlocks(content.GetString() ?? "");
-        }
-
-        if (root.TryGetProperty("response", out var resp) && resp.ValueKind == JsonValueKind.String)
-        {
-            return StripThinkBlocks(resp.GetString() ?? "");
-        }
-
-        return "";
-    }
-
     private static string ExtractOpenAiContent(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -231,7 +397,33 @@ public sealed class AiClient : IDisposable
                 msg.TryGetProperty("content", out var content) &&
                 content.ValueKind == JsonValueKind.String)
             {
-                return StripThinkBlocks(content.GetString() ?? "");
+                return content.GetString() ?? "";
+            }
+        }
+
+        return "";
+    }
+
+    private static string ExtractOpenAiDeltaContent(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("choices", out var choices) &&
+            choices.ValueKind == JsonValueKind.Array &&
+            choices.GetArrayLength() > 0)
+        {
+            var first = choices[0];
+            if (first.TryGetProperty("delta", out var delta) &&
+                delta.TryGetProperty("content", out var content) &&
+                content.ValueKind == JsonValueKind.String)
+            {
+                return content.GetString() ?? "";
+            }
+            if (first.TryGetProperty("message", out var msg) &&
+                msg.TryGetProperty("content", out var msgContent) &&
+                msgContent.ValueKind == JsonValueKind.String)
+            {
+                return msgContent.GetString() ?? "";
             }
         }
 
@@ -240,12 +432,22 @@ public sealed class AiClient : IDisposable
 
     private static string StripThinkBlocks(string text)
     {
-        // Models like qwen3 or deepseek-r1 may emit <think>...</think> reasoning tags.
-        return System.Text.RegularExpressions.Regex.Replace(
+        if (string.IsNullOrEmpty(text)) return "";
+        // Remove complete <think>...</think> blocks.
+        string cleaned = System.Text.RegularExpressions.Regex.Replace(
             text,
             @"<think>[\s\S]*?</think>\s*",
             string.Empty,
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        // If a stream is still inside an unclosed <think> tag, hide incomplete reasoning.
+        int openIdx = cleaned.IndexOf("<think>", StringComparison.OrdinalIgnoreCase);
+        if (openIdx >= 0)
+        {
+            cleaned = cleaned[..openIdx];
+        }
+
+        return cleaned.TrimStart();
     }
 
     private static string FormatHttpError(HttpStatusCode status, AiProviderConfig config, string model, string body)
@@ -289,6 +491,26 @@ public sealed class AiClient : IDisposable
         }
 
         return body.Trim();
+    }
+
+    private static void Emit(
+        Action<AiProgressUpdate>? onProgress,
+        AiRequestStage stage,
+        long elapsedMs,
+        int chunks,
+        int chars,
+        string partial,
+        string statusText)
+    {
+        if (onProgress == null) return;
+        try
+        {
+            onProgress(new AiProgressUpdate(stage, elapsedMs, chunks, chars, partial, statusText));
+        }
+        catch
+        {
+            // Progress listener errors must never break the AI request.
+        }
     }
 
     private static AiAnalysisResult Failure(AiProviderPreset preset, string model, string error, System.Diagnostics.Stopwatch sw)

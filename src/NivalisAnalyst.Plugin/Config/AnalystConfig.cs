@@ -96,8 +96,8 @@ public sealed class AnalystConfig
         TimeoutSeconds = config.Bind(
             "AI",
             "TimeoutSeconds",
-            90,
-            new ConfigDescription("HTTP timeout in seconds for AI analysis requests.", new AcceptableValueRange<int>(10, 300)));
+            180,
+            new ConfigDescription("Idle HTTP timeout in seconds for AI analysis requests (resets on every streamed token).", new AcceptableValueRange<int>(15, 600)));
 
         MaxTokens = config.Bind(
             "AI",

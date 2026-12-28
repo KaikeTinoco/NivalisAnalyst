@@ -31,7 +31,7 @@ public class AiClientTests
     {
         var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent("{\"message\":{\"content\":\"<think>reasoning</think>Action plan ready.\"}}", Encoding.UTF8, "application/json")
+            Content = new StringContent("{\"message\":{\"content\":\"<think>reasoning</think>Action plan ready.\"},\"done\":true}\n", Encoding.UTF8, "application/x-ndjson")
         }));
 
         using var client = new AiClient(handler);
@@ -49,8 +49,66 @@ public class AiClientTests
         Assert.Equal("Action plan ready.", result.Content);
         Assert.Equal("http://127.0.0.1:11434/api/chat", handler.LastRequest!.RequestUri!.ToString());
         Assert.Contains("\"keep_alive\":0", handler.LastBody);
-        Assert.Contains("\"stream\":false", handler.LastBody);
+        Assert.Contains("\"stream\":true", handler.LastBody);
         Assert.Null(handler.LastRequest.Headers.Authorization);
+    }
+
+    [Fact]
+    public async Task OllamaStreaming_EmitsProgressStagesAndPartialContent()
+    {
+        string ndjson =
+            "{\"message\":{\"content\":\"Step 1: \"},\"done\":false}\n" +
+            "{\"message\":{\"content\":\"Add cover.\"},\"done\":false}\n" +
+            "{\"done\":true}\n";
+
+        var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(ndjson, Encoding.UTF8, "application/x-ndjson")
+        }));
+
+        var stages = new List<AiRequestStage>();
+        var partials = new List<string>();
+        using var client = new AiClient(handler);
+        var cfg = new AiProviderConfig { Preset = AiProviderPreset.Ollama, Model = "qwen2.5:7b" };
+
+        var result = await client.AnalyzeAsync(cfg, SamplePrompt(), onProgress: u =>
+        {
+            stages.Add(u.Stage);
+            if (!string.IsNullOrEmpty(u.PartialContent)) partials.Add(u.PartialContent);
+        });
+
+        Assert.True(result.Success);
+        Assert.Equal("Step 1: Add cover.", result.Content);
+        Assert.Contains(AiRequestStage.Connecting, stages);
+        Assert.Contains(AiRequestStage.WaitingForFirstToken, stages);
+        Assert.Contains(AiRequestStage.Streaming, stages);
+        Assert.Contains(AiRequestStage.Completed, stages);
+        Assert.Contains("Step 1: ", partials);
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleSseStreaming_ParsesDeltaChunks()
+    {
+        string sse =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"world!\"}}]}\n\n" +
+            "data: [DONE]\n";
+
+        var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+        }));
+
+        var stages = new List<AiRequestStage>();
+        using var client = new AiClient(handler);
+        var cfg = new AiProviderConfig { Preset = AiProviderPreset.OpenRouter, Model = "nousresearch/hermes-3-llama-3.1-8b", ApiKey = "sk-test-sse" };
+
+        var result = await client.AnalyzeAsync(cfg, SamplePrompt(), onProgress: u => stages.Add(u.Stage));
+
+        Assert.True(result.Success);
+        Assert.Equal("Hello world!", result.Content);
+        Assert.Contains(AiRequestStage.Streaming, stages);
+        Assert.Contains(AiRequestStage.Completed, stages);
     }
 
     [Theory]

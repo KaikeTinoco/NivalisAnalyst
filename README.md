@@ -34,7 +34,8 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
 - **Native uGUI Panel (`F7` + `VenueWindow` Button):**
   - **Overview** tab: venue switcher (`<` / `>`), overall health score, 7 pillar scores, capacity assessment, prioritized findings, and menu snapshot.
   - **Reviews** tab: quantitative root-cause counts + scrollable recent reviews with issue tags.
-  - **AI Advisor** tab: quick provider switcher, **Analyze with AI** / **Cancel**, cache freshness badge (`Up to date` / `Outdated`), and scrollable report.
+  - **AI Advisor** tab: quick provider switcher, **Analyze with AI** / **Cancel**, **live streaming progress** (spinner, stage, elapsed seconds, chunk/char counters, and streamed tokens), cache freshness badge (`Up to date` / `Outdated`), and scrollable report.
+  - Remembers your last **mode**, **tab**, **venue/greenhouse**, and **scroll positions** across closes and game restarts (`com.kaikdev.nivalis.analyst.ui-state.json`).
   - Injects an **AI Analyst** button into the in-game `VenueWindow` header to open focused on the active venue.
 
 - **VRAM-Friendly & Secret-Safe AI Client:**
@@ -91,7 +92,7 @@ Also editable in-game via **NivalisModDeck**.
 | `AI` | `OllamaKeepAlive` | `0` | `0` unloads the model from VRAM after each call |
 | `AI` | `CustomEndpointUrl` | `""` | Full `/v1/chat/completions` URL for `Custom` preset |
 | `AI` | `ApiKey` | `""` | Secret key (cloud / authenticated Custom only; never logged) |
-| `AI` | `TimeoutSeconds` | `90` | Request timeout in seconds |
+| `AI` | `TimeoutSeconds` | `180` | Idle HTTP timeout in seconds (resets on each streamed chunk) |
 | `Integration` | `UsePriceAdvisorIfPresent` | `true` | Enable read-only `NivalisPriceAdvisor` integration |
 | `Integration` | `FallbackTargetSatisfaction` | `80` | Target satisfaction % when Price Advisor is absent |
 
