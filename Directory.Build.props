@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <NivalisGameDir Condition="'$(NIVALIS_GAME_DIR)' != ''">$(NIVALIS_GAME_DIR)</NivalisGameDir>
-    <NivalisGameDir Condition="'$(NivalisGameDir)' == ''">/home/kaikdev/.local/share/Steam/steamapps/common/Nivalis Nights</NivalisGameDir>
+    <NivalisGameDir Condition="'$(NivalisGameDir)' == '' and '$(OS)' != 'Windows_NT'">$(HOME)/.local/share/Steam/steamapps/common/Nivalis Nights</NivalisGameDir>
+    <NivalisGameDir Condition="'$(NivalisGameDir)' == '' and '$(OS)' == 'Windows_NT'">C:\Program Files (x86)\Steam\steamapps\common\Nivalis Nights</NivalisGameDir>
   </PropertyGroup>
 </Project>
