@@ -1,22 +1,22 @@
 # NivalisAnalyst
 
-An in-game venue diagnostics & AI advisor mod for **Nivalis Nights** (**BepInEx 6 IL2CPP / .NET 6**).
+An in-game venue diagnostics and AI advisor mod for **Nivalis Nights** (**BepInEx 6 IL2CPP / .NET 6**).
 
-NivalisAnalyst combines an **instant, offline deterministic engine** with an **optional, on-demand AI advisor** (local Ollama or any OpenAI-compatible cloud/local API) to help you improve venue ratings, balance capacity, protect outdoor seating from rain/snow, align pricing with **Nivalis Price Advisor**, and plan decorations, menu additions, and level upgrades.
+NivalisAnalyst combines an **instant, offline deterministic engine** with an **optional, on-demand AI advisor** (local Ollama or any OpenAI-compatible cloud/local API) to help you improve venue ratings, balance capacity, protect outdoor seating from rain/snow, align pricing with **Nivalis Price Advisor**, manage greenhouses, and plan decorations, menu additions, and upgrades.
 
 ---
 
 ## Features
 
 - **Hybrid Architecture (Works 100% Offline):**
-  - The **deterministic C# engine** instantly evaluates **7 pillars** with zero LLM latency or GPU usage:
-    1. **Reviews** — Aggregates structured root-cause flags directly from game reviews (`WasOrderTaken`, `AllFoodDelivered`, `RestaurantCleanliness`, `RainDiscomfort`, `SnowDiscomfort`, `FurnitureComfort`, `ServiceQuality`).
-    2. **Pricing & Menu** — Compares active menu prices against suggestions and highlights open menu slots with recommended recipes.
-    3. **Demographics Fit** — Matches district customer shares against menu satisfaction and preferred/disliked furniture styles.
-    4. **Capacity & Demand** — Detects **Overbooking**, **Underutilized** seating, and **Safe Expansion (`X -> Y` seats/tables)** without hurting ratings.
-    5. **Cleanliness** — Combines current cleanliness score, review complaints, and cleaner coverage.
-    6. **Comfort, Weather & Decorations** — Flags uncovered seats when rain/snow hurts reviews (recommends umbrellas/covers), worn/decayed furniture, stolen pieces, free decoration spots, and missing **next-level upgrade** requirements.
-    7. **Operations & Stock** — Monitors low-stock recipes, crafting errors, normal/fridge storage capacity, and staff happiness / quit risk.
+  - The **deterministic C# engine** instantly evaluates **7 venue pillars** with zero LLM latency or GPU usage:
+    1. **Reviews:** Aggregates structured root-cause flags directly from game reviews (`WasOrderTaken`, `AllFoodDelivered`, `RestaurantCleanliness`, `RainDiscomfort`, `SnowDiscomfort`, `FurnitureComfort`, `ServiceQuality`).
+    2. **Pricing & Menu:** Compares active menu prices against suggestions and highlights open menu slots with recommended recipes.
+    3. **Demographics Fit:** Matches district customer shares against menu satisfaction and preferred/disliked furniture styles.
+    4. **Capacity & Demand:** Detects **Overbooking**, **Underutilized** seating, and **Safe Expansion (`X -> Y` seats/tables)** without hurting ratings.
+    5. **Cleanliness:** Combines current cleanliness score, review complaints, and cleaner coverage.
+    6. **Comfort, Weather & Decorations:** Flags uncovered seats when rain/snow hurts reviews (recommends umbrellas/covers), worn/decayed furniture, stolen pieces, free decoration spots, and missing **next-level upgrade** requirements.
+    7. **Operations & Stock:** Monitors low-stock recipes, crafting errors, normal/fridge storage capacity, and staff happiness / quit risk.
   - The **optional AI Advisor** consumes a compact pre-computed JSON snapshot (never asking the LLM to guess math) and returns a prioritized action plan tailored to the selected report language (`pt-BR`, `en-US`, etc.).
 
 - **Read-Only Synergy with `Nivalis Price Advisor`:**
@@ -27,18 +27,20 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
 - **Greenhouse Helper Mode (`[ Venues ]` / `[ Greenhouse ]` Toggle + `GH Helper` Button):**
   - Cross-references every active venue menu to show **what to plant next** (prioritizing low-stock ingredients and crops used across multiple dishes/venues) and alerts when a venue has `Use Greenhouse Stock` disabled.
   - Inspects installed **modules**, empty/ready slots, `Auto-Harvest`/`Auto-Plant`, seed counts, compatible unlocked modules, and Farming-level gated upgrades.
-  - Calculates **target environment sliders** (temperature, humidity, brightness) weighted for active/recommended crops, checks composting bonuses, and ranks unlocked upgrades by ROI.
-  - Tells you **how and when to expand**: `OptimizeFirst`, `ExpandStorage`, `AddModules (X -> Y)`, or `AcquireNewGreenhouse`.
+  - Calculates **target environment sliders** (temperature, humidity, brightness normalized to `0-100%`) weighted for active/recommended crops, checks composting bonuses, and ranks unlocked upgrades by ROI.
+  - Tells you **how and when to expand**: `Optimize Active First`, `Expand Storage`, `Add Modules (X -> Y)`, or `New Greenhouse Ready`.
   - Injects a **GH Helper** button into `GreenhouseConsoleUI` and supports both offline diagnostics and on-demand AI advice.
 
 - **Nivalis Dark Window Dashboard (`F7` / `VenueWindow` & `GreenhouseConsoleUI` Buttons):**
-  - Native-feeling **dark rounded window** (`1px` hairline dividers, no cluttered nested boxes), game fonts (`TitleFont` + `BodyFont`), **visible draggable scrollbars**, direct **mouse-wheel scrolling**, and a **draggable window header** (position saved automatically).
-  - **Asymmetric Verdict Banner**: large health score + human-readable operational verdict paired with 3 inline metrics (`Rating`/`Modules`, `Price Advisor`/`Expansion`, `Capacity`/`Venue Crops`).
-  - **2-column Overview (63% Main / 37% Telemetry)**: prioritized findings queue + aligned **Menu & Pricing** / **What to Plant** tables on the left; pillar progress bars + `Cleanliness`/`Comfort`/`Temp`/`Humidity`/`Brightness` meters on the right.
-  - Structured views for **Reviews**, **Installed Modules** (with growth progress bars & automation flags), **Venue Crop Demand**, and **Upgrades**.
-  - **7 WCAG-AA dark themes** (`Obsidian`, `Amber`, `Cyan`, `Emerald`, `Crimson`, `Violet`, `Mono`), **AI Advisor** tab with live streaming progress, and optional `PauseWhileOpen`.
-  - Keyboard shortcuts while open: `1`/`2`/`3` (tabs), `[`/`]` (switch venue/greenhouse), `Up`/`Down`/`PgUp`/`PgDn` (scroll), `Esc` (close).
-  - Remembers your last **mode**, **tab**, **venue/greenhouse**, **scroll positions**, **theme**, and **window position** across closes and restarts (`com.kaikdev.nivalis.analyst.ui-state.json`).
+  - Native **dark translucent rounded window** with subtle `1.5px` hairline frame, flat interior surfaces separated by `1px` dividers (no cluttered nested boxes or neon borders), and native game fonts (`TitleFont` + `BodyFont`).
+  - **Asymmetric Verdict Banner:** Large health score + human-readable operational verdict paired with 3 inline metrics (`Rating` / `Modules`, `Price Advisor` / `Expansion`, `Capacity` / `Venue Crops`).
+  - **2-Column Overview (63% Main / 37% Telemetry):** Prioritized Action Queue and aligned **Menu & Pricing** / **What to Plant Now** tables on the left; **Pillar Scores** and normalized **Operations & Comfort** / **Environment Targets** (`0-100%`) meters on the right.
+  - **Secondary Views:** Structured **Reviews** view (with root-cause summary) and **Modules & Crops** view (Venue Crop Demand table, Installed Modules with growth progress bars and automation flags, and Upgrades table).
+  - **7 WCAG-AA Verified Dark Themes:** `Obsidian` (default), `Amber`, `Cyan`, `Emerald`, `Crimson`, `Violet`, and `Mono` (all verified above `5.88:1` minimum contrast).
+  - **Direct Mouse-Wheel Scroll & Visible Draggable Scrollbars:** Mouse-wheel scrolling works reliably under Unity's `InputSystem` even while the game is paused, with draggable scrollbar handles and a **draggable window header**.
+  - **Persistent UI State (`com.kaikdev.nivalis.analyst.ui-state.json`):** Remembers your last **mode**, **tab**, **venue/greenhouse**, **scroll positions**, **theme**, and **window offset** across closes and game restarts.
+  - **Live AI Streaming Progress:** Supports Ollama NDJSON and OpenAI-compatible SSE streaming with elapsed timer, chunk/char counters, cancel support, and an idle timeout that resets on every streamed chunk.
+  - **Optional `PauseWhileOpen`:** Freeze in-game time while inspecting diagnostics.
 
 - **VRAM-Friendly & Secret-Safe AI Client:**
   - Local **Ollama** preset uses `/api/chat` with `keep_alive: 0` by default so models unload from VRAM right after replying.
@@ -47,10 +49,24 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
 
 ---
 
+## Keyboard Shortcuts (While Panel Is Open)
+
+| Key | Action |
+|---|---|
+| `F7` *(configurable)* | Toggle panel open / close |
+| `Esc` | Close panel |
+| `1` / `2` / `3` | Switch tabs (`Overview`, `Reviews` or `Modules & Crops`, `AI Advisor`) |
+| `[` / `]` | Previous / next venue or greenhouse |
+| `Up` / `Down` | Scroll active view (`70px`) |
+| `PgUp` / `PgDn` | Page scroll active view (`280px`) |
+| Mouse wheel | Scroll whichever column/pane is under the cursor |
+
+---
+
 ## Requirements
 
 - **Nivalis Nights** (Steam)
-- **BepInEx 6 (Unity IL2CPP x64)** — tested against `6.0.0-be.788` (Unity `2020.3.49f1`, `.NET 6.0.7`)
+- **BepInEx 6 (Unity IL2CPP x64)**, tested against `6.0.0-be.788` (Unity `2020.3.49f1`, `.NET 6.0.7`)
 - *(Optional)* **Nivalis Price Advisor** (`nivalis.priceadvisor`) for aligned pricing/recipe recommendations
 - *(Optional)* **Ollama** or an API key for cloud AI analysis
 
@@ -85,7 +101,7 @@ Also editable in-game via **NivalisModDeck**.
 | Section | Key | Default | Description |
 |---|---|---|---|
 | `General` | `ToggleKey` | `F7` | Hotkey to open/close the panel |
-| `General` | `InjectVenueButton` | `true` | Adds an `AI Analyst` button to `VenueWindow` & `GH Helper` to `GreenhouseConsoleUI` |
+| `General` | `InjectVenueButton` | `true` | Adds an `AI Analyst` button to `VenueWindow` and `GH Helper` to `GreenhouseConsoleUI` |
 | `General` | `PauseWhileOpen` | `false` | Pause in-game time while the dashboard is open |
 | `General` | `ReportLanguage` | `pt-BR` | Output language for AI reports (`pt-BR`, `en-US`, etc.) |
 | `General` | `MaxReviewsInPrompt` | `25` | Max reviews sent to AI (prioritizes negative/neutral) |
@@ -103,7 +119,7 @@ Also editable in-game via **NivalisModDeck**.
 
 - **Local Ollama (default):**
   - `ProviderPreset = Ollama`
-  - `Model = qwen2.5:7b` (or lighter 3B–4B quantized models if VRAM is tight)
+  - `Model = qwen2.5:7b` (or lighter 3B-4B quantized models if VRAM is tight)
   - `OllamaKeepAlive = 0`
 - **Google Gemini:**
   - `ProviderPreset = Gemini`
@@ -134,3 +150,9 @@ dotnet build src/NivalisAnalyst.Plugin/NivalisAnalyst.Plugin.csproj -c Release -
 # Override game directory if installed elsewhere
 NIVALIS_GAME_DIR="/path/to/Nivalis Nights" dotnet build src/NivalisAnalyst.Plugin/NivalisAnalyst.Plugin.csproj -c Release -p:DeployToGame=true
 ```
+
+---
+
+## License
+
+This project is licensed under the **Apache License 2.0**. See the [LICENSE](LICENSE) file for the full text.
