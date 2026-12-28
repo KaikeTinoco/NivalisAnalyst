@@ -636,7 +636,13 @@ public static class UiKit
         btn.onClick.AddListener((UnityAction)handler);
     }
 
-    public static string ToHex(Color c) => "#" + ColorUtility.ToHtmlStringRGB(c);
+    public static string ToHex(Color c)
+    {
+        int r = Math.Clamp((int)Math.Round(c.r * 255f), 0, 255);
+        int g = Math.Clamp((int)Math.Round(c.g * 255f), 0, 255);
+        int b = Math.Clamp((int)Math.Round(c.b * 255f), 0, 255);
+        return $"#{r:X2}{g:X2}{b:X2}";
+    }
 
     public static string Escape(string? text)
     {

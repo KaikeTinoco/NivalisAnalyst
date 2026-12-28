@@ -36,13 +36,13 @@ public sealed class AnalystTheme
     public Color ScrollbarTrack { get; init; }
     public Color ScrollbarHandle { get; init; }
 
-    public string AccentHex => "#" + ColorUtility.ToHtmlStringRGB(Accent);
-    public string GoodHex => "#" + ColorUtility.ToHtmlStringRGB(Good);
-    public string WarningHex => "#" + ColorUtility.ToHtmlStringRGB(Warning);
-    public string CriticalHex => "#" + ColorUtility.ToHtmlStringRGB(Critical);
-    public string InfoHex => "#" + ColorUtility.ToHtmlStringRGB(Info);
-    public string MutedHex => "#" + ColorUtility.ToHtmlStringRGB(TextMuted);
-    public string SecondaryHex => "#" + ColorUtility.ToHtmlStringRGB(TextSecondary);
+    public string AccentHex => UiKit.ToHex(Accent);
+    public string GoodHex => UiKit.ToHex(Good);
+    public string WarningHex => UiKit.ToHex(Warning);
+    public string CriticalHex => UiKit.ToHex(Critical);
+    public string InfoHex => UiKit.ToHex(Info);
+    public string MutedHex => UiKit.ToHex(TextMuted);
+    public string SecondaryHex => UiKit.ToHex(TextSecondary);
 
     public static readonly AnalystTheme Cyan = new()
     {
