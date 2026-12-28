@@ -28,19 +28,22 @@ public sealed class Plugin : BasePlugin
         priceAdvisor.Initialize(config.UsePriceAdvisorIfPresent.Value);
 
         var collector = new GameDataCollector(log, config, priceAdvisor);
+        var ghCollector = new GreenhouseDataCollector(log, collector);
 
         var driver = AddComponent<AnalystDriver>();
-        _ = new AnalystPanelController(log, config, collector, driver.transform);
+        _ = new AnalystPanelController(log, config, collector, ghCollector, driver.transform);
 
         VenueWindowPatch.Initialize(log, config);
+        GreenhouseConsolePatch.Initialize(log, config);
         try
         {
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(VenueWindowPatch));
+            _harmony.PatchAll(typeof(GreenhouseConsolePatch));
         }
         catch (Exception ex)
         {
-            log.LogWarning($"Harmony patch on VenueWindow failed (F7 hotkey remains active): {ex.Message}");
+            log.LogWarning($"Harmony patch failed (hotkey remains active): {ex.Message}");
         }
 
         log.LogInfo($"{PluginName} {PluginVersion} loaded. Press {config.ToggleKey.Value} in-game to open. " +

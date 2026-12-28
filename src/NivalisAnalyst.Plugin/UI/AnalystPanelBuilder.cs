@@ -22,10 +22,16 @@ public sealed class AnalystPanelWidgets
 
     public Button TabOverviewButton { get; init; } = null!;
     public Button TabReviewsButton { get; init; } = null!;
+    public TextMeshProUGUI TabReviewsLabel { get; init; } = null!;
     public Button TabAiButton { get; init; } = null!;
     public Image TabOverviewBg { get; init; } = null!;
     public Image TabReviewsBg { get; init; } = null!;
     public Image TabAiBg { get; init; } = null!;
+
+    public Button ModeVenuesButton { get; init; } = null!;
+    public Button ModeGreenhouseButton { get; init; } = null!;
+    public Image ModeVenuesBg { get; init; } = null!;
+    public Image ModeGreenhouseBg { get; init; } = null!;
 
     public GameObject OverviewView { get; init; } = null!;
     public GameObject ReviewsView { get; init; } = null!;
@@ -143,17 +149,24 @@ public static class AnalystPanelBuilder
         var tabBar = CreatePanel("TabBar", panelGo.transform, new Color(0.04f, 0.06f, 0.10f, 0.9f));
         AnchorTop(tabBar.GetComponent<RectTransform>(), 74f, 44f, 0f, 0f);
 
-        var (tabOverviewBtn, _) = CreateButton("TabOverview", tabBar.transform, "Overview", 180f, 34f, BgTabActive, font, 15f);
-        Place(tabOverviewBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(20f, 0f), new Vector2(180f, 34f));
+        var (tabOverviewBtn, _) = CreateButton("TabOverview", tabBar.transform, "Overview", 150f, 34f, BgTabActive, font, 15f);
+        Place(tabOverviewBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(20f, 0f), new Vector2(150f, 34f));
 
-        var (tabReviewsBtn, _) = CreateButton("TabReviews", tabBar.transform, "Reviews", 180f, 34f, BgTabIdle, font, 15f);
-        Place(tabReviewsBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(210f, 0f), new Vector2(180f, 34f));
+        var (tabReviewsBtn, tabReviewsLabel) = CreateButton("TabReviews", tabBar.transform, "Reviews", 170f, 34f, BgTabIdle, font, 15f);
+        Place(tabReviewsBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(178f, 0f), new Vector2(170f, 34f));
 
-        var (tabAiBtn, _) = CreateButton("TabAi", tabBar.transform, "AI Advisor", 180f, 34f, BgTabIdle, font, 15f);
-        Place(tabAiBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(400f, 0f), new Vector2(180f, 34f));
+        var (tabAiBtn, _) = CreateButton("TabAi", tabBar.transform, "AI Advisor", 150f, 34f, BgTabIdle, font, 15f);
+        Place(tabAiBtn.GetComponent<RectTransform>(), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(356f, 0f), new Vector2(150f, 34f));
+
+        // Mode switcher: Venues vs Greenhouse Helper
+        var (modeVenuesBtn, _) = CreateButton("ModeVenues", tabBar.transform, "Venues", 118f, 32f, BgAccent, font, 14f);
+        Place(modeVenuesBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-334f, 0f), new Vector2(118f, 32f));
+
+        var (modeGhBtn, _) = CreateButton("ModeGreenhouse", tabBar.transform, "Greenhouse", 128f, 32f, BgTabIdle, font, 14f);
+        Place(modeGhBtn.GetComponent<RectTransform>(), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-200f, 0f), new Vector2(128f, 32f));
 
         var hintText = CreateText("Hint", tabBar.transform, "F7 / Esc to close", 13f, FontStyles.Italic, TextMuted, font, TextAlignmentOptions.MidlineRight);
-        Place(hintText.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-24f, 0f), new Vector2(220f, 24f));
+        Place(hintText.rectTransform, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-20f, 0f), new Vector2(170f, 24f));
 
         // Body container
         var bodyGo = new GameObject("Body");
@@ -210,10 +223,15 @@ public static class AnalystPanelBuilder
             CloseButton = closeBtn,
             TabOverviewButton = tabOverviewBtn,
             TabReviewsButton = tabReviewsBtn,
+            TabReviewsLabel = tabReviewsLabel,
             TabAiButton = tabAiBtn,
             TabOverviewBg = tabOverviewBtn.GetComponent<Image>(),
             TabReviewsBg = tabReviewsBtn.GetComponent<Image>(),
             TabAiBg = tabAiBtn.GetComponent<Image>(),
+            ModeVenuesButton = modeVenuesBtn,
+            ModeGreenhouseButton = modeGhBtn,
+            ModeVenuesBg = modeVenuesBtn.GetComponent<Image>(),
+            ModeGreenhouseBg = modeGhBtn.GetComponent<Image>(),
             OverviewView = overviewView,
             ReviewsView = reviewsView,
             AiView = aiView,

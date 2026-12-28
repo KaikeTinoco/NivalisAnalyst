@@ -24,6 +24,13 @@ NivalisAnalyst combines an **instant, offline deterministic engine** with an **o
   - Reuses `NivalisPriceAdvisor`'s `TargetSatisfaction` and price/recipe calculations so recommendations stay aligned.
   - If `Nivalis Price Advisor` is not installed (or updates change an internal signature), falls back gracefully to native game formulas.
 
+- **Greenhouse Helper Mode (`[ Venues ]` / `[ Greenhouse ]` Toggle + `GH Helper` Button):**
+  - Cross-references every active venue menu to show **what to plant next** (prioritizing low-stock ingredients and crops used across multiple dishes/venues) and alerts when a venue has `Use Greenhouse Stock` disabled.
+  - Inspects installed **modules**, empty/ready slots, `Auto-Harvest`/`Auto-Plant`, seed counts, compatible unlocked modules, and Farming-level gated upgrades.
+  - Calculates **target environment sliders** (temperature, humidity, brightness) weighted for active/recommended crops, checks composting bonuses, and ranks unlocked upgrades by ROI.
+  - Tells you **how and when to expand**: `OptimizeFirst`, `ExpandStorage`, `AddModules (X -> Y)`, or `AcquireNewGreenhouse`.
+  - Injects a **GH Helper** button into `GreenhouseConsoleUI` and supports both offline diagnostics and on-demand AI advice.
+
 - **Native uGUI Panel (`F7` + `VenueWindow` Button):**
   - **Overview** tab: venue switcher (`<` / `>`), overall health score, 7 pillar scores, capacity assessment, prioritized findings, and menu snapshot.
   - **Reviews** tab: quantitative root-cause counts + scrollable recent reviews with issue tags.
